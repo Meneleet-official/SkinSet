@@ -1,0 +1,13 @@
+{
+	"required": true,
+	"package": "dev.skinset.mixin",
+	"compatibilityLevel": "JAVA_21",
+	"client": [
+		"PlayerInfoMixin",
+		"EmfFluidDepthMixin",
+		"PlayerModelLayersMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

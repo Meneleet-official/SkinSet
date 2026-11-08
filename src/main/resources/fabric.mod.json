@@ -1,0 +1,31 @@
+{
+	"schemaVersion": 1,
+	"id": "skinset",
+	"version": "${version}",
+	"name": "SkinSet",
+	"description": "A clean, in-game skin manager. No accounts, no ads, no telemetry.",
+	"authors": ["SkinSet"],
+	"license": "CC0-1.0",
+	"contact": {
+		"homepage": "https://github.com/Meneleet-official/SkinSet",
+		"sources": "https://github.com/Meneleet-official/SkinSet",
+		"issues": "https://github.com/Meneleet-official/SkinSet/issues"
+	},
+	"icon": "assets/skinset/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.skinset.client.SkinSetClient"]
+	},
+	"mixins": [
+		{
+			"config": "skinset.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

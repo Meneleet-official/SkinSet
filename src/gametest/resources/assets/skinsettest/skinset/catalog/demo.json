@@ -1,0 +1,8 @@
+{
+  "name": "Demo pack",
+  "skins": [
+    { "name": "Hero", "model": "slim", "texture": "minecraft:textures/entity/player/slim/alex.png" },
+    { "name": "Guard", "texture": "minecraft:textures/entity/player/wide/kai.png" },
+    { "name": "Broken", "texture": "nonexistent:textures/none.png" }
+  ]
+}

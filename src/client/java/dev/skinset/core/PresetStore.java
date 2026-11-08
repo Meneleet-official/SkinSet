@@ -1,0 +1,1044 @@
+package dev.skinset.core;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.reflect.TypeToken;
+import net.fabricmc.loader.api.FabricLoader;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/** Local-only preset library: config/skinset/presets.json plus config/skinset/skins/*.png. */
+public final class PresetStore {
+	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+	/** This game folder's own copy (older versions kept the library here); its skins are moved to the shared library once. */
+	private final Path instanceRoot = FabricLoader.getInstance().getConfigDir().resolve("skinset");
+	/** The folder of every library on this computer, shared by all game folders (modpacks). */
+	private final Path base = sharedRoot();
+	/** The library of the Minecraft account in use: {@code <base>/accounts/<uuid>}, with its own skins, folders and marks. */
+	private Path root;
+	private String account;
+	private long indexStamp;
+	private Path index;
+	private final List<SkinPreset> presets = new ArrayList<>();
+	/** Looks whose picture cannot be found right now. Not shown, but kept in the index: a drive that comes back brings them back. */
+	private final List<SkinPreset> unavailable = new ArrayList<>();
+	/** The index exists but cannot be read at the moment (locked, a drive gone): nothing may be written over it until it can. */
+	private boolean blocked;
+	private boolean writeFailed;
+	private int recovered;
+	private Path foldersFile;
+	private Path stateFile;
+	/** Which look this account wears and which one was selected last (kept with the account's library). */
+	private State state = new State();
+	/** Folders that exist even when empty; folders named only by a look are added in {@link #folders()}. */
+	private final java.util.TreeSet<String> extraFolders = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+
+	private static final class State {
+		String applied;
+		String selected;
+	}
+
+	private static final PresetStore INSTANCE = new PresetStore();
+
+	private PresetStore() {
+		migrate();
+		useAccount(currentAccount());
+	}
+
+	/** The id of the Minecraft account in use (the UUID of the session), or "offline" when there is none. */
+	public static String currentAccount() {
+		try {
+			var user = net.minecraft.client.Minecraft.getInstance().getUser();
+			if (user != null && user.getProfileId() != null) {
+				return user.getProfileId().toString();
+			}
+		} catch (RuntimeException ignored) {
+			// Too early in start-up to know: the offline library is used.
+		}
+		return "offline";
+	}
+
+	public String account() {
+		return account;
+	}
+
+	/**
+	 * Switches to the library of another account (loading it); a no-op for the one already in use. The first account
+	 * ever to use SkinSet takes over the old single library, once; every other account starts with an empty one.
+	 */
+	public synchronized void useAccount(String key) {
+		if (key.equals(account)) {
+			return;
+		}
+		account = key;
+		root = base.resolve("accounts").resolve(key.replaceAll("[^A-Za-z0-9._-]", "_"));
+		index = root.resolve("presets.json");
+		foldersFile = root.resolve("folders.json");
+		orderFile = root.resolve("folder-order.json");
+		layoutFile = root.resolve("layout.json");
+		stateFile = root.resolve("state.json");
+		boolean adopted = adoptOldLibrary();
+		presets.clear();
+		extraFolders.clear();
+		folderOrder.clear();
+		layout.clear();
+		state = new State();
+		load();
+		loadState();
+		if (adopted) {
+			Settings legacy = Settings.get(); // the marks of the old single library belong to that first account
+			state.applied = legacy.appliedPresetId;
+			state.selected = legacy.selectedPresetId;
+			saveState();
+		}
+	}
+
+	/** Copies the old single library (everything directly in the shared folder) into this account's, once. */
+	private boolean adoptOldLibrary() {
+		Path oldIndex = base.resolve("presets.json");
+		if ("offline".equals(account) || Files.isRegularFile(index) || !Files.isRegularFile(oldIndex)
+				|| Files.isDirectory(base.resolve("accounts"))) {
+			return false;
+		}
+		try {
+			Files.createDirectories(root.resolve("skins"));
+			for (String name : new String[] { "presets.json", "folders.json", "folder-order.json", "layout.json" }) {
+				Path from = base.resolve(name);
+				if (Files.isRegularFile(from)) {
+					Files.copy(from, root.resolve(name), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+				}
+			}
+			Path skins = base.resolve("skins");
+			if (Files.isDirectory(skins)) {
+				try (var files = Files.list(skins)) {
+					for (Path png : (Iterable<Path>) files::iterator) {
+						Files.copy(png, root.resolve("skins").resolve(png.getFileName()), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+					}
+				}
+			}
+			// Kept as a backup, but never adopted again.
+			Files.move(oldIndex, base.resolve("presets.json.adopted"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			return true;
+		} catch (IOException e) {
+			Log.LOG.warn("Could not take over the old skin library", e);
+			return false; // the account starts empty; the old files are still where they were
+		}
+	}
+
+	private void loadState() {
+		try {
+			if (Files.isRegularFile(stateFile)) {
+				State read = GSON.fromJson(Files.readString(stateFile, StandardCharsets.UTF_8), State.class);
+				if (read != null) {
+					state = read;
+				}
+			}
+		} catch (Exception e) {
+			Log.LOG.warn("Could not read {}", stateFile.getFileName(), e);
+		}
+	}
+
+	private void saveState() {
+		write(stateFile, state);
+	}
+
+	/** Writes one of the library's small files; a failure is logged and shown through {@link #writeFailed()}. */
+	private void write(Path file, Object value) {
+		if (blocked) {
+			writeFailed = true;
+			return;
+		}
+		try {
+			SafeFiles.write(file, GSON.toJson(value));
+			writeFailed = false;
+		} catch (IOException e) {
+			writeFailed = true;
+			Log.LOG.warn("Could not save {}", file.getFileName(), e);
+		}
+	}
+
+	/** Did the last change fail to reach the disk (or could the library not be read, so that nothing may be written)? */
+	public boolean writeFailed() {
+		return writeFailed || blocked;
+	}
+
+	/** How many looks were brought back from a damaged library since the last call; 0 almost always. */
+	public int takeRecovered() {
+		int n = recovered;
+		recovered = 0;
+		return n;
+	}
+
+	/** The id of the look this account wears (as far as SkinSet knows), or null. */
+	public String appliedId() {
+		return state.applied;
+	}
+
+	public void setAppliedId(String id) {
+		if (!java.util.Objects.equals(id, state.applied)) {
+			state.applied = id;
+			saveState();
+		}
+	}
+
+	/** The look selected when the screen was last closed, or null. */
+	public String selectedId() {
+		return state.selected;
+	}
+
+	public void setSelectedId(String id) {
+		if (!java.util.Objects.equals(id, state.selected)) {
+			state.selected = id;
+			saveState();
+		}
+	}
+
+	/**
+	 * The shared library folder: {@code %APPDATA%/SkinSet} on Windows, {@code ~/Library/Application Support/SkinSet} on
+	 * macOS, {@code ~/.local/share/SkinSet} elsewhere. The system property {@code skinset.dir} or the environment
+	 * variable {@code SKINSET_DIR} points it somewhere else (a synced folder, another drive).
+	 */
+	static Path sharedRoot() {
+		String custom = System.getProperty("skinset.dir", System.getenv("SKINSET_DIR"));
+		if (custom != null && !custom.isBlank()) {
+			return Path.of(custom.trim());
+		}
+		String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+		String home = System.getProperty("user.home", ".");
+		if (os.contains("win")) {
+			String appData = System.getenv("APPDATA");
+			return Path.of(appData != null ? appData : home, "SkinSet");
+		}
+		if (os.contains("mac")) {
+			return Path.of(home, "Library", "Application Support", "SkinSet");
+		}
+		return Path.of(home, ".local", "share", "SkinSet");
+	}
+
+	/** Moves this game folder's skins into the shared library (skipping ones already there), once. */
+	private void migrate() {
+		Path oldIndex = instanceRoot.resolve("presets.json");
+		if (base.equals(instanceRoot) || !Files.isRegularFile(oldIndex)) {
+			return;
+		}
+		try {
+			Files.createDirectories(base.resolve("skins"));
+			Path newIndex = base.resolve("presets.json");
+			List<SkinPreset> shared = new ArrayList<>();
+			if (Files.isRegularFile(newIndex)) {
+				List<SkinPreset> read = GSON.fromJson(Files.readString(newIndex, StandardCharsets.UTF_8),
+						new TypeToken<List<SkinPreset>>() { }.getType());
+				if (read != null) {
+					shared.addAll(read);
+				}
+			}
+			java.util.Set<String> have = new java.util.HashSet<>();
+			shared.forEach(p -> have.add(p.id));
+			List<SkinPreset> old = GSON.fromJson(Files.readString(oldIndex, StandardCharsets.UTF_8),
+					new TypeToken<List<SkinPreset>>() { }.getType());
+			if (old != null) {
+				for (SkinPreset p : old) {
+					if (p == null || p.id == null) {
+						continue;
+					}
+					Path png = instanceRoot.resolve("skins").resolve(p.id + ".png");
+					if (!have.contains(p.id) && Files.isRegularFile(png)) {
+						Files.copy(png, base.resolve("skins").resolve(p.id + ".png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+						shared.add(p);
+					}
+				}
+			}
+			Files.writeString(newIndex, GSON.toJson(shared), StandardCharsets.UTF_8);
+			Path oldFolders = instanceRoot.resolve("folders.json");
+			if (Files.isRegularFile(oldFolders)) {
+				java.util.TreeSet<String> names = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+				for (Path f : new Path[] { oldFolders, base.resolve("folders.json") }) {
+					if (Files.isRegularFile(f)) {
+						List<String> list = GSON.fromJson(Files.readString(f, StandardCharsets.UTF_8), new TypeToken<List<String>>() { }.getType());
+						if (list != null) {
+							names.addAll(list);
+						}
+					}
+				}
+				Files.writeString(base.resolve("folders.json"), GSON.toJson(new ArrayList<>(names)), StandardCharsets.UTF_8);
+			}
+			// Done: keep the old files as a backup, but never merge them again (a skin deleted later must stay deleted).
+			Files.move(oldIndex, instanceRoot.resolve("presets.json.migrated"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+		} catch (Exception e) {
+			// A failed move leaves the old library where it was; the shared one starts from whatever was copied.
+			Log.LOG.warn("Could not move this game folder's skins to the shared library", e);
+		}
+	}
+
+	/** Re-reads the library if another game folder changed it since it was last read. Returns true when it did. */
+	public boolean reloadIfChanged() {
+		String now = currentAccount();
+		if (!now.equals(account)) {
+			useAccount(now); // another Minecraft account is in use: its own library
+			return true;
+		}
+		try {
+			long stamp = Files.isRegularFile(index) ? Files.getLastModifiedTime(index).toMillis() : 0;
+			if (blocked || stamp != indexStamp) {
+				reload();
+				return true;
+			}
+		} catch (IOException e) {
+			Log.LOG.warn("Could not check the skin library for changes", e);
+		}
+		return false;
+	}
+
+	/** One shared instance, so a late background import can never write into a stale copy. */
+	public static PresetStore get() {
+		return INSTANCE;
+	}
+
+	public Path folder() {
+		return root;
+	}
+
+	/** Re-reads the index and PNGs from disk (for people editing skins in an external program). */
+	public void reload() {
+		presets.clear();
+		extraFolders.clear();
+		folderOrder.clear();
+		layout.clear();
+		load();
+	}
+
+	// ---- Folders. A folder is a path of names joined by "/": "Anime/Girls" is the folder Girls inside Anime. ----
+
+	private static final int MAX_NAME = 32;
+	private static final int MAX_DEPTH = 6;
+
+	/** Tidies a typed path: names trimmed, empty ones dropped, each at most 32 characters, at most 6 levels. Null when nothing is left. */
+	public static String cleanPath(String text) {
+		if (text == null) {
+			return null;
+		}
+		List<String> parts = new ArrayList<>();
+		for (String raw : text.split("/")) {
+			String n = raw.trim();
+			if (!n.isEmpty() && parts.size() < MAX_DEPTH) {
+				parts.add(n.length() > MAX_NAME ? n.substring(0, MAX_NAME) : n);
+			}
+		}
+		return parts.isEmpty() ? null : String.join("/", parts);
+	}
+
+	/** The folder that holds this one, or null for a top-level folder. */
+	public static String parentOf(String path) {
+		int slash = path == null ? -1 : path.lastIndexOf('/');
+		return slash < 0 ? null : path.substring(0, slash);
+	}
+
+	/** The last name of a path ("Anime/Girls" gives "Girls"). */
+	public static String leafOf(String path) {
+		int slash = path.lastIndexOf('/');
+		return slash < 0 ? path : path.substring(slash + 1);
+	}
+
+	/** Is {@code path} the folder {@code ancestor} itself or inside it? */
+	public static boolean within(String path, String ancestor) {
+		return path != null && ancestor != null && (path.equalsIgnoreCase(ancestor)
+				|| path.regionMatches(true, 0, ancestor + "/", 0, ancestor.length() + 1));
+	}
+
+	/** Where a folder path ends up when the folder {@code from} moves to {@code to} (null = top level): inner folders follow it. */
+	public static String relocated(String path, String from, String to) {
+		if (path == null || !within(path, from)) {
+			return path;
+		}
+		String rest = path.substring(from.length()); // empty, or "/inner/..."
+		if (to == null || to.isEmpty()) {
+			return rest.isEmpty() ? null : rest.substring(1);
+		}
+		return to + rest;
+	}
+
+	/** Every folder, sorted: the empty ones made by hand, those some look is in, and all the folders around them. */
+	public List<String> folders() {
+		java.util.TreeSet<String> all = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+		List<String> named = new ArrayList<>(extraFolders);
+		for (SkinPreset p : presets) {
+			if (p.folder != null && !p.folder.isBlank()) {
+				named.add(p.folder);
+			}
+		}
+		for (String path : named) {
+			for (String at = path; at != null; at = parentOf(at)) {
+				all.add(at);
+			}
+		}
+		return new ArrayList<>(all);
+	}
+
+	/** The player's own folder order (full paths); folders not in it come after, alphabetically. */
+	private final List<String> folderOrder = new ArrayList<>();
+	private Path orderFile;
+
+	private int orderOf(String path) {
+		for (int i = 0; i < folderOrder.size(); i++) {
+			if (folderOrder.get(i).equalsIgnoreCase(path)) {
+				return i;
+			}
+		}
+		return Integer.MAX_VALUE;
+	}
+
+	/** The folders directly inside {@code parent} (null = the top level), as full paths, in the player's order. */
+	public List<String> childFolders(String parent) {
+		List<String> out = new ArrayList<>();
+		for (String f : folders()) {
+			String up = parentOf(f);
+			if (parent == null ? up == null : parent.equalsIgnoreCase(up)) {
+				out.add(f);
+			}
+		}
+		out.sort(java.util.Comparator.comparingInt(this::orderOf)); // stable: ties stay alphabetical
+		return out;
+	}
+
+	/** Puts folder {@code src} before (or after) its neighbour {@code target}; both must be in the same folder. */
+	public void reorderFolder(String src, String target, boolean after) {
+		String parent = parentOf(src);
+		if (src.equalsIgnoreCase(target) || !java.util.Objects.equals(parent == null ? null : parent.toLowerCase(java.util.Locale.ROOT),
+				parentOf(target) == null ? null : parentOf(target).toLowerCase(java.util.Locale.ROOT))) {
+			return;
+		}
+		List<String> siblings = childFolders(parent);
+		siblings.removeIf(f -> f.equalsIgnoreCase(src));
+		int at = 0;
+		for (int i = 0; i < siblings.size(); i++) {
+			if (siblings.get(i).equalsIgnoreCase(target)) {
+				at = i + (after ? 1 : 0);
+			}
+		}
+		siblings.add(Math.min(at, siblings.size()), src);
+		for (String s : siblings) {
+			folderOrder.removeIf(f -> f.equalsIgnoreCase(s));
+		}
+		folderOrder.addAll(siblings);
+		saveOrder();
+	}
+
+	// ---- One shared order for the folders and the skins of a folder, so they can be mixed. ----
+
+	/** Per folder ("" = the top level): the keys of what it holds in the player's order ("f:path" for folders, "s:id" for skins). */
+	private final java.util.Map<String, List<String>> layout = new java.util.LinkedHashMap<>();
+	private Path layoutFile;
+
+	public static String skinKey(SkinPreset p) {
+		return "s:" + p.id;
+	}
+
+	public static String folderKey(String path) {
+		return "f:" + path;
+	}
+
+	private List<String> savedLayout(String parent) {
+		for (java.util.Map.Entry<String, List<String>> e : layout.entrySet()) {
+			if (e.getKey().equalsIgnoreCase(parent == null ? "" : parent)) {
+				return e.getValue();
+			}
+		}
+		return List.of();
+	}
+
+	/**
+	 * What a folder holds (null = the top level), folders and skins mixed, in the player's order. Anything the order
+	 * does not mention yet (new or just moved in) comes after, folders first.
+	 */
+	public List<String> levelKeys(String parent) {
+		List<String> current = new ArrayList<>();
+		for (String f : childFolders(parent)) {
+			current.add(folderKey(f));
+		}
+		for (SkinPreset p : presets) {
+			if (parent == null ? p.folder == null || p.folder.isBlank() : parent.equalsIgnoreCase(p.folder)) {
+				current.add(skinKey(p));
+			}
+		}
+		List<String> out = new ArrayList<>();
+		for (String saved : savedLayout(parent)) {
+			for (String c : current) {
+				if (c.equalsIgnoreCase(saved) && !out.contains(c)) {
+					out.add(c);
+				}
+			}
+		}
+		for (String c : current) {
+			if (!out.contains(c)) {
+				out.add(c);
+			}
+		}
+		return out;
+	}
+
+	/** Puts the items {@code keys} of a folder before (or after) the item {@code target}, keeping their own order. */
+	public void moveInLevel(String parent, java.util.Collection<String> keys, String target, boolean after) {
+		List<String> order = levelKeys(parent);
+		List<String> block = new ArrayList<>();
+		for (String k : order) {
+			if (keys.contains(k)) {
+				block.add(k);
+			}
+		}
+		if (block.isEmpty() || block.contains(target) || !order.contains(target)) {
+			return;
+		}
+		order.removeAll(block);
+		order.addAll(order.indexOf(target) + (after ? 1 : 0), block);
+		layout.keySet().removeIf(k -> k.equalsIgnoreCase(parent == null ? "" : parent));
+		layout.put(parent == null ? "" : parent, order);
+		saveLayout();
+	}
+
+	private void saveLayout() {
+		write(layoutFile, layout);
+	}
+
+	/** Follows a folder that moved: the orders of its folder and of the folders around it are renamed with it. */
+	private void relocateLayout(String from, String to) {
+		java.util.Map<String, List<String>> moved = new java.util.LinkedHashMap<>();
+		for (java.util.Map.Entry<String, List<String>> e : layout.entrySet()) {
+			String parent = e.getKey().isEmpty() ? "" : relocated(e.getKey(), from, to);
+			if (parent == null) {
+				continue; // the folder itself went away; what it held moves up and joins the end of the order
+			}
+			List<String> keys = moved.computeIfAbsent(parent, k -> new ArrayList<>());
+			for (String key : e.getValue()) {
+				String fixed = key;
+				if (key.startsWith("f:")) {
+					String path = relocated(key.substring(2), from, to);
+					fixed = path == null ? null : folderKey(path);
+				}
+				if (fixed != null && keys.stream().noneMatch(fixed::equalsIgnoreCase)) {
+					keys.add(fixed);
+				}
+			}
+		}
+		layout.clear();
+		layout.putAll(moved);
+		saveLayout();
+	}
+
+	private void saveOrder() {
+		write(orderFile, folderOrder);
+	}
+
+	/** How many looks are in a folder, counting the ones in the folders inside it. */
+	public int countIn(String folder) {
+		int n = 0;
+		for (SkinPreset p : presets) {
+			if (within(p.folder, folder)) {
+				n++;
+			}
+		}
+		return n;
+	}
+
+	/** Up to {@code max} looks to show on a folder's card: its own first, then those of the folders inside it. */
+	public List<SkinPreset> previewLooks(String folder, int max) {
+		List<SkinPreset> out = new ArrayList<>();
+		for (SkinPreset p : presets) {
+			if (out.size() < max && folder.equalsIgnoreCase(p.folder)) {
+				out.add(p);
+			}
+		}
+		for (SkinPreset p : presets) {
+			if (out.size() < max && !out.contains(p) && within(p.folder, folder)) {
+				out.add(p);
+			}
+		}
+		return out;
+	}
+
+	/** Makes a folder from a typed path ("Anime/Girls" makes both levels); returns its stored path, or null for a blank one. */
+	public String createFolder(String name) {
+		String n = cleanPath(name);
+		if (n == null) {
+			return null;
+		}
+		for (String f : folders()) {
+			if (f.equalsIgnoreCase(n)) {
+				return f;
+			}
+		}
+		extraFolders.add(n);
+		saveFolders();
+		return n;
+	}
+
+	/**
+	 * Moves the folder {@code from} (with everything in it) to {@code to}; null as {@code to} means "no folder", which
+	 * dissolves it: its looks and inner folders go up where it was. Folders of the same name merge.
+	 */
+	private void relocate(String from, String to) {
+		java.util.TreeSet<String> folders = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+		for (String f : extraFolders) {
+			String moved = relocated(f, from, to);
+			if (moved != null) {
+				folders.add(moved);
+			}
+		}
+		if (to != null) {
+			folders.add(to);
+		}
+		extraFolders.clear();
+		extraFolders.addAll(folders);
+		for (SkinPreset p : presets) {
+			p.folder = relocated(p.folder, from, to);
+		}
+		List<String> order = new ArrayList<>();
+		for (String f : folderOrder) {
+			String moved = relocated(f, from, to);
+			if (moved != null && order.stream().noneMatch(moved::equalsIgnoreCase)) {
+				order.add(moved);
+			}
+		}
+		folderOrder.clear();
+		folderOrder.addAll(order);
+		relocateLayout(from, to);
+		saveOrder();
+		saveFolders();
+		save();
+	}
+
+	/** Deletes a folder; its looks and the folders inside it move up to the folder around it. */
+	public void deleteFolder(String path) {
+		relocate(path, parentOf(path));
+	}
+
+	/** Gives a folder a new last name (inside the same folder); returns its new path, or null for a blank name. */
+	public String renameFolder(String path, String newName) {
+		String leaf = cleanPath(newName == null ? null : newName.replace('/', '-'));
+		if (leaf == null) {
+			return null;
+		}
+		String up = parentOf(path);
+		String to = up == null ? leaf : up + "/" + leaf;
+		if (!to.equals(path)) {
+			relocate(path, to);
+		}
+		return to;
+	}
+
+	/** Moves a folder into another one (null = the top level). False when that would put it inside itself or nothing changes. */
+	public boolean moveFolder(String path, String into) {
+		if (within(into, path) || (into == null ? parentOf(path) == null : into.equalsIgnoreCase(parentOf(path)))) {
+			return false;
+		}
+		String leaf = leafOf(path);
+		relocate(path, into == null ? leaf : into + "/" + leaf);
+		return true;
+	}
+
+	/** Renames a tag on every look that has it (merging when the new name is already there). */
+	public void renameTag(String oldTag, String newTag) {
+		for (SkinPreset p : presets) {
+			if (p.tags != null && p.tags.contains(oldTag)) {
+				java.util.LinkedHashSet<String> now = new java.util.LinkedHashSet<>();
+				for (String t : p.tags) {
+					now.add(t.equals(oldTag) ? newTag : t);
+				}
+				p.tags = new ArrayList<>(now);
+			}
+		}
+		save();
+	}
+
+	/** Takes a tag off every look. */
+	public void deleteTag(String tag) {
+		for (SkinPreset p : presets) {
+			if (p.tags != null && p.tags.remove(tag) && p.tags.isEmpty()) {
+				p.tags = null;
+			}
+		}
+		save();
+	}
+
+	/** Puts looks into a folder (created when new); a null folder means the top level. */
+	public void move(java.util.Collection<SkinPreset> looks, String folder) {
+		String target = folder == null ? null : createFolder(folder);
+		for (SkinPreset p : looks) {
+			p.folder = target;
+		}
+		save();
+	}
+
+	/** Every tag in the library with the number of looks that have it, sorted by name. */
+	public java.util.SortedMap<String, Integer> allTags() {
+		java.util.TreeMap<String, Integer> out = new java.util.TreeMap<>();
+		for (SkinPreset p : presets) {
+			if (p.tags != null) {
+				for (String t : p.tags) {
+					out.merge(t, 1, Integer::sum);
+				}
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Puts looks where the player dropped them: they take the place of {@code target} (after it when they came from
+	 * before it, so a drag always moves them past the card they were dropped on). A null target means the end.
+	 */
+	public void reorder(java.util.Collection<SkinPreset> moving, SkinPreset target) {
+		List<SkinPreset> block = new ArrayList<>();
+		for (SkinPreset p : presets) {
+			if (moving.contains(p)) {
+				block.add(p);
+			}
+		}
+		if (block.isEmpty() || block.contains(target)) {
+			return;
+		}
+		boolean fromBefore = target != null && presets.indexOf(block.get(0)) < presets.indexOf(target);
+		presets.removeAll(block);
+		int at = target == null ? presets.size() : presets.indexOf(target) + (fromBefore ? 1 : 0);
+		presets.addAll(Math.max(0, Math.min(at, presets.size())), block);
+		save();
+	}
+
+	public String hashOf(SkinPreset p) {
+		if (p.hash == null) {
+			try {
+				p.hash = hash(read(p));
+			} catch (IOException e) {
+				return "";
+			}
+		}
+		return p.hash;
+	}
+
+	/** Another look with exactly the same skin picture, or null. */
+	public SkinPreset duplicateOf(SkinPreset p) {
+		String h = hashOf(p);
+		for (SkinPreset other : presets) {
+			if (other != p && !h.isEmpty() && h.equals(hashOf(other))) {
+				return other;
+			}
+		}
+		return null;
+	}
+
+	/** Ids of every look that shares its skin picture with another one. */
+	public java.util.Set<String> duplicateIds() {
+		java.util.Map<String, List<SkinPreset>> byHash = new java.util.HashMap<>();
+		for (SkinPreset p : presets) {
+			String h = hashOf(p);
+			if (!h.isEmpty()) {
+				byHash.computeIfAbsent(h, k -> new ArrayList<>()).add(p);
+			}
+		}
+		java.util.Set<String> out = new java.util.HashSet<>();
+		for (List<SkinPreset> group : byHash.values()) {
+			if (group.size() > 1) {
+				group.forEach(p -> out.add(p.id));
+			}
+		}
+		return out;
+	}
+
+	private void saveFolders() {
+		write(foldersFile, new ArrayList<>(extraFolders));
+	}
+
+	/** Puts a deleted preset back (undo). */
+	public void restore(SkinPreset p, byte[] png, int index) {
+		try {
+			Files.createDirectories(fileOf(p).getParent());
+			Files.write(fileOf(p), png);
+		} catch (IOException e) {
+			writeFailed = true;
+			Log.LOG.warn("Could not restore the picture of look {}", p.id, e);
+			return;
+		}
+		presets.add(Math.max(0, Math.min(index, presets.size())), p);
+		save();
+	}
+
+	public SkinPreset byId(String id) {
+		for (SkinPreset p : presets) {
+			if (p.id.equals(id)) {
+				return p;
+			}
+		}
+		return null;
+	}
+
+	public List<SkinPreset> all() {
+		return presets;
+	}
+
+	public Path fileOf(SkinPreset p) {
+		return root.resolve("skins").resolve(p.id + ".png");
+	}
+
+	public byte[] read(SkinPreset p) throws IOException {
+		return Files.readAllBytes(fileOf(p));
+	}
+
+	/** Adds a look. A null model means "work it out from the pixels". Call on the render thread. */
+	public SkinPreset add(String name, String model, byte[] png) throws SkinException {
+		SkinPreset p = create(name, model, SkinImages.normalize(png));
+		save();
+		return p;
+	}
+
+	/** A skin already checked off the render thread and ready to join the library. A null model means "from the pixels". */
+	public record Incoming(String name, String model, SkinImages.Normalized skin) {
+	}
+
+	/** Adds many looks with one write of the index. Call on the render thread. */
+	public List<SkinPreset> addAll(List<Incoming> skins) throws SkinException {
+		List<SkinPreset> made = new ArrayList<>();
+		try {
+			for (Incoming s : skins) {
+				made.add(create(s.name(), s.model(), s.skin()));
+			}
+		} finally {
+			if (!made.isEmpty()) {
+				save();
+			}
+		}
+		return made;
+	}
+
+	private SkinPreset create(String name, String model, SkinImages.Normalized n) throws SkinException {
+		SkinPreset p = new SkinPreset(UUID.randomUUID().toString(), name, model != null ? model : n.slimGuess() ? "slim" : "wide");
+		try {
+			Files.createDirectories(fileOf(p).getParent());
+			Files.write(fileOf(p), n.png());
+		} catch (IOException e) {
+			throw new SkinException("skinset.error.io", e);
+		}
+		p.hash = hash(n.png());
+		presets.add(p);
+		return p;
+	}
+
+	/** A copy of a look with its own PNG. */
+	public SkinPreset duplicate(SkinPreset p, String name) throws SkinException {
+		try {
+			SkinPreset copy = add(name, p.model, read(p));
+			copy.cape = p.cape;
+			copy.tags = p.tags == null ? null : new ArrayList<>(p.tags);
+			copy.folder = p.folder;
+			copy.layersOn = p.layersOn == null ? null : new ArrayList<>(p.layersOn);
+			// The copy stands right after its original, not at the very end of the library.
+			presets.remove(copy);
+			presets.add(presets.indexOf(p) + 1, copy);
+			save();
+			moveInLevel(p.folder == null || p.folder.isBlank() ? null : p.folder, java.util.List.of(skinKey(copy)), skinKey(p), true);
+			return copy;
+		} catch (IOException e) {
+			throw new SkinException("skinset.error.io", e);
+		}
+	}
+
+	/** Swaps the skin image of a look (editor: change skin). A null model means detect. */
+	public void replaceSkin(SkinPreset p, byte[] png, String model) throws SkinException {
+		SkinImages.Normalized n = SkinImages.normalize(png);
+		try {
+			Files.write(fileOf(p), n.png());
+		} catch (IOException e) {
+			throw new SkinException("skinset.error.io", e);
+		}
+		p.model = model != null ? model : n.slimGuess() ? "slim" : "wide";
+		p.hash = null;
+		save();
+	}
+
+	/** SHA-256 of every stored skin, to tell new from already-have-it when importing. */
+	public java.util.Set<String> hashes() {
+		java.util.Set<String> out = new java.util.HashSet<>();
+		for (SkinPreset p : new ArrayList<>(presets)) {
+			try {
+				out.add(hash(read(p)));
+			} catch (IOException e) {
+				Log.LOG.warn("Could not read the picture of look {}", p.id, e);
+			}
+		}
+		return out;
+	}
+
+	public static String hash(byte[] data) {
+		try {
+			return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(data));
+		} catch (java.security.NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	public void remove(SkinPreset p) {
+		presets.remove(p);
+		try {
+			Files.deleteIfExists(fileOf(p));
+		} catch (IOException e) {
+			Log.LOG.warn("Could not delete the picture of look {}", p.id, e);
+		}
+		save();
+	}
+
+	public void save() {
+		if (blocked) {
+			writeFailed = true;
+			return;
+		}
+		try {
+			List<SkinPreset> all = new ArrayList<>(presets);
+			all.addAll(unavailable);
+			SafeFiles.writeKeepingBackup(index, GSON.toJson(all));
+			indexStamp = Files.getLastModifiedTime(index).toMillis();
+			writeFailed = false;
+		} catch (IOException e) {
+			writeFailed = true;
+			Log.LOG.warn("Could not save the skin library", e);
+		}
+	}
+
+	private void load() {
+		try {
+			indexStamp = Files.isRegularFile(index) ? Files.getLastModifiedTime(index).toMillis() : 0;
+		} catch (IOException e) {
+			Log.LOG.warn("Could not read the date of the skin library", e);
+		}
+		if (Files.isRegularFile(layoutFile)) {
+			try {
+				java.util.Map<String, List<String>> read = GSON.fromJson(Files.readString(layoutFile, StandardCharsets.UTF_8),
+						new TypeToken<java.util.LinkedHashMap<String, List<String>>>() { }.getType());
+				if (read != null) {
+					read.forEach((k, v) -> {
+						if (k != null && v != null) {
+							layout.put(k, new ArrayList<>(v));
+						}
+					});
+				}
+			} catch (Exception e) {
+				Log.LOG.warn("Could not read {}", layoutFile.getFileName(), e);
+			}
+		}
+		if (Files.isRegularFile(orderFile)) {
+			try {
+				List<String> names = GSON.fromJson(Files.readString(orderFile, StandardCharsets.UTF_8),
+						new TypeToken<List<String>>() { }.getType());
+				if (names != null) {
+					names.stream().filter(n -> n != null && !n.isBlank()).forEach(folderOrder::add);
+				}
+			} catch (Exception e) {
+				Log.LOG.warn("Could not read {}", orderFile.getFileName(), e);
+			}
+		}
+		if (Files.isRegularFile(foldersFile)) {
+			try {
+				List<String> names = GSON.fromJson(Files.readString(foldersFile, StandardCharsets.UTF_8),
+						new TypeToken<List<String>>() { }.getType());
+				if (names != null) {
+					names.stream().filter(n -> n != null && !n.isBlank()).forEach(extraFolders::add);
+				}
+			} catch (Exception e) {
+				Log.LOG.warn("Could not read {}", foldersFile.getFileName(), e);
+			}
+		}
+		loadIndex();
+	}
+
+	/**
+	 * Reads the list of looks. A damaged index never stops the game and is never written over: it is moved aside and the
+	 * looks come from the backup, or else from the pictures. An index that cannot be read at all just blocks saving.
+	 */
+	private void loadIndex() {
+		blocked = false;
+		unavailable.clear();
+		List<SkinPreset> read = null;
+		if (Files.isRegularFile(index)) {
+			try {
+				read = parseIndex(index);
+			} catch (IOException e) {
+				blocked = true;
+				Log.LOG.warn("The skin library cannot be read now; nothing will be saved until it can", e);
+				return;
+			}
+			if (read == null) {
+				Log.LOG.warn("The skin library index is damaged; it is kept as {}.broken", index.getFileName());
+				SafeFiles.quarantine(index);
+			}
+		}
+		boolean restored = false;
+		if (read == null) {
+			read = readBackup();
+			restored = read != null;
+		}
+		if (read != null) {
+			for (SkinPreset p : read) {
+				if (p != null && p.id != null) {
+					(Files.isRegularFile(fileOf(p)) ? presets : unavailable).add(p);
+				}
+			}
+		}
+		if (read == null) {
+			adoptPictures();
+			restored = !presets.isEmpty();
+		}
+		if (restored) {
+			recovered = presets.size();
+			save();
+		}
+	}
+
+	/** The looks in an index file, or null when its contents are damaged. Throws only when it cannot be read at all. */
+	private static List<SkinPreset> parseIndex(Path file) throws IOException {
+		try {
+			return GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), new TypeToken<List<SkinPreset>>() { }.getType());
+		} catch (java.nio.charset.CharacterCodingException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	private List<SkinPreset> readBackup() {
+		Path backup = SafeFiles.backupOf(index);
+		if (!Files.isRegularFile(backup)) {
+			return null;
+		}
+		try {
+			return parseIndex(backup);
+		} catch (IOException e) {
+			Log.LOG.warn("Could not read the backup of the skin library", e);
+			return null;
+		}
+	}
+
+	/** Rebuilds the list from the pictures when neither the index nor its backup could give one. */
+	private void adoptPictures() {
+		Path skins = root.resolve("skins");
+		if (!Files.isDirectory(skins)) {
+			return;
+		}
+		try (var files = Files.list(skins)) {
+			for (Path png : (Iterable<Path>) files.sorted()::iterator) {
+				String file = png.getFileName().toString();
+				String id = file.endsWith(".png") ? file.substring(0, file.length() - 4) : "";
+				if (!id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+					continue;
+				}
+				try {
+					boolean slim = SkinImages.normalize(Files.readAllBytes(png)).slimGuess();
+					presets.add(new SkinPreset(id, "Skin " + id.substring(0, 8), slim ? "slim" : "wide"));
+				} catch (SkinException | IOException e) {
+					Log.LOG.warn("Could not bring back {}", file, e);
+				}
+			}
+		} catch (IOException e) {
+			Log.LOG.warn("Could not look through the skin pictures", e);
+		}
+	}
+}

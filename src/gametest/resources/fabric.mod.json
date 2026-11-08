@@ -1,0 +1,13 @@
+{
+	"schemaVersion": 1,
+	"id": "skinset-gametest",
+	"version": "1.0.0",
+	"name": "SkinSet screenshot test",
+	"environment": "client",
+	"entrypoints": {
+		"fabric-client-gametest": ["dev.skinset.gametest.ScreenshotTest"]
+	},
+	"depends": {
+		"skinset": "*"
+	}
+}

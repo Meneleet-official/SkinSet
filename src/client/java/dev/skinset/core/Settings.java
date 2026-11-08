@@ -1,0 +1,104 @@
+package dev.skinset.core;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import net.fabricmc.loader.api.FabricLoader;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Small local settings file: config/skinset/settings.json. */
+public final class Settings {
+	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+	private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("skinset").resolve("settings.json");
+	private static Settings instance;
+
+	/** Show OptiFine capes of other players (asks s.optifine.net, unencrypted, for each nickname). Only after the player said yes. */
+	public boolean otherPlayersOptifineCapes;
+	/** The player has answered the first-launch question about other players' capes. */
+	public boolean otherCapesAsked;
+	/** Nicknames whose OptiFine capes the user added to their cape list. */
+	public List<String> optifineCapes = new ArrayList<>();
+	/** Capes found on LabyMod / Cosmetica for other players: cape reference ("labymod:UUID") to the name shown for it. */
+	public java.util.LinkedHashMap<String, String> providerCapes = new java.util.LinkedHashMap<>();
+	/** Nickname of the OptiFine cape applied to the local player, or null. Client-side only. */
+	public String activeOptifineCape;
+	/** Cape reference (local:ID or optifine:NICK) shown on the local player. Client-side only. null = account cape. */
+	public String activeCapeRef;
+	/** Personal Crafty.gg key (optional): raises the request limit for skin history. Sent only to api.crafty.gg. */
+	public String craftyKey = "";
+	/** Where the clickable player preview goes on the title screen and the pause menu: left, right or off. */
+	public String titlePreview = "right";
+	public String pausePreview = "right";
+	/** Id of the preset last applied to the account through SkinSet, or null. Used only to show a badge; never applied automatically. */
+	public String appliedPresetId;
+	/** Preset selected when the screen was last closed, so reopening (and switching tabs) does not reset it. */
+	public String selectedPresetId;
+	/** Interface accent: "locator" (the account's Locator Bar colour) or "#RRGGBB". */
+	public String accent = "locator";
+	/** Show other players' capes from these services too (each lookup tells the service whom you are looking at). */
+	public boolean otherPlayersLabyModCapes;
+	public boolean otherPlayersCosmeticaCapes;
+	public boolean otherPlayersMinecraftCapes;
+	/** Elytra wear the cape's picture (as with OptiFine and the Capes mod); off gives plain elytra. */
+	public boolean elytraFromCape = true;
+
+	/** Show the outer layers as 3D boxes in the previews when the 3D Skin Layers mod is installed. */
+	public boolean layers3d = true;
+	/** Cards per row in the Looks and Capes tabs; 0 = as many as fit. */
+	public int skinColumns;
+	public int capeColumns;
+
+	public static synchronized Settings get() {
+		if (instance == null) {
+			instance = load();
+		}
+		return instance;
+	}
+
+	public void save() {
+		try {
+			SafeFiles.write(FILE, GSON.toJson(this));
+		} catch (IOException e) {
+			Log.LOG.warn("Could not save the settings", e);
+		}
+	}
+
+	private static Settings load() {
+		try {
+			if (Files.isRegularFile(FILE)) {
+				Settings s = GSON.fromJson(Files.readString(FILE, StandardCharsets.UTF_8), Settings.class);
+				if (s != null) {
+					if (!s.otherCapesAsked) {
+						s.otherPlayersOptifineCapes = false; // settings written when this was on by default: nothing is looked up before the answer
+					}
+					if (s.providerCapes == null) {
+						s.providerCapes = new java.util.LinkedHashMap<>();
+					}
+					if (s.optifineCapes == null) {
+						s.optifineCapes = new ArrayList<>();
+					}
+					if (s.activeCapeRef == null && s.activeOptifineCape != null) {
+						s.activeCapeRef = "optifine:" + s.activeOptifineCape; // settings written by an earlier version
+						s.activeOptifineCape = null;
+					}
+					if (s.titlePreview == null) {
+						s.titlePreview = "right";
+					}
+					if (s.pausePreview == null) {
+						s.pausePreview = "right";
+					}
+					return s;
+				}
+			}
+		} catch (Exception e) {
+			// A corrupt settings file falls back to defaults.
+			Log.LOG.warn("The settings file is damaged, using defaults", e);
+		}
+		return new Settings();
+	}
+}
