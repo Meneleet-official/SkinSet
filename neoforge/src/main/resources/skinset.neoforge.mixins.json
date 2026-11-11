@@ -1,0 +1,11 @@
+{
+	"required": true,
+	"package": "dev.skinset.neoforge.mixin",
+	"compatibilityLevel": "JAVA_21",
+	"client": [
+		"ScreenAccess"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

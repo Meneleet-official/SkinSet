@@ -1,0 +1,103 @@
+plugins {
+	id 'java-library'
+	id 'net.neoforged.moddev' version "${moddev_version}"
+}
+
+// The mod's version is the Fabric build's: one version for every loader.
+def rootProps = new Properties()
+file('../gradle.properties').withInputStream { rootProps.load(it) }
+version = rootProps.getProperty('version')
+group = 'dev.skinset'
+
+base {
+	archivesName = 'skinset-neoforge'
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.release = 25
+}
+
+repositories {
+	mavenCentral()
+}
+
+// The mod's code is shared with the Fabric build: everything except the files that talk to Fabric's own API or to other
+// mods' classes (those have NeoForge versions or stand-ins in this folder). Copied first so a file can be left out
+// of the shared folders without hiding the NeoForge one of the same name.
+def sharedJava = layout.buildDirectory.dir('shared/java')
+def sharedResources = layout.buildDirectory.dir('shared/resources')
+
+def copySharedJava = tasks.register('copySharedJava', Sync) {
+	into sharedJava
+	from('../protocol/src/main/java')
+	from('../src/main/java') {
+		exclude 'dev/skinset/SkinSetMain.java'
+		exclude 'dev/skinset/server/FabricRelay.java'
+	}
+	from('../src/client/java') {
+		exclude 'dev/skinset/client/SkinSetClient.java'
+		exclude 'dev/skinset/client/FabricPlatform.java'
+		// written against other mods' own classes (3D Skin Layers, Entity Model Features)
+		exclude 'dev/skinset/client/SkinLayers3DImpl.java'
+		exclude 'dev/skinset/gui/EmfPreviewEntity.java'
+		exclude 'dev/skinset/mixin/EmfFluidDepthMixin.java'
+	}
+}
+
+def copySharedResources = tasks.register('copySharedResources', Sync) {
+	into sharedResources
+	from('../src/client/resources') {
+		exclude 'skinset.client.mixins.json' // this build lists its own mixins
+	}
+	from('../src/main/resources') {
+		exclude 'fabric.mod.json'
+	}
+}
+
+sourceSets.main {
+	java.srcDirs = ['src/main/java', sharedJava]
+	resources.srcDirs = ['src/main/resources', sharedResources]
+}
+
+tasks.named('compileJava') { dependsOn copySharedJava }
+tasks.named('processResources') { dependsOn copySharedResources }
+
+neoForge {
+	version = project.neo_version
+
+	runs {
+		client {
+			client()
+			systemProperty 'skinset.dir', layout.buildDirectory.dir('run/skinset-shared').get().asFile.absolutePath
+		}
+		server {
+			server()
+			programArgument '--nogui'
+		}
+	}
+
+	mods {
+		skinset {
+			sourceSet sourceSets.main
+		}
+	}
+}
+
+processResources {
+	def modVersion = project.version.toString()
+	inputs.property 'version', modVersion
+	filesMatching('META-INF/neoforge.mods.toml') {
+		expand 'version': modVersion
+	}
+}
+
+jar {
+	from('../LICENSE') {
+		rename { "${it}_skinset" }
+	}
+}

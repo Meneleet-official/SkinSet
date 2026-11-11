@@ -1,0 +1,12 @@
+pluginManagement {
+	repositories {
+		gradlePluginPortal()
+		maven {
+			name = 'NeoForged'
+			url = 'https://maven.neoforged.net/releases'
+		}
+	}
+}
+
+// A build of its own (the Fabric build uses Loom, this one NeoForge's ModDevGradle): ../gradlew -p neoforge build
+rootProject.name = 'skinset-neoforge'

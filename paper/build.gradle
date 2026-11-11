@@ -1,0 +1,56 @@
+plugins {
+	id 'java'
+}
+
+base {
+	archivesName = "skinset-paper"
+}
+
+// Same version string as the mod, e.g. 1.0.0-alpha.1+mc26.3
+version = rootProject.version
+
+repositories {
+	mavenCentral()
+	maven {
+		name = 'PaperMC'
+		url = 'https://repo.papermc.io/repository/maven-public/'
+	}
+}
+
+dependencies {
+	compileOnly "io.papermc.paper:paper-api:${paper_api_version}"
+	testImplementation "com.google.code.gson:gson:2.11.0"
+	testImplementation platform("org.junit:junit-bom:5.11.4")
+	testImplementation "org.junit.jupiter:junit-jupiter"
+	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+// The wire protocol is plain Java shared with the mods: compiled into this jar from its own folder.
+sourceSets.main.java.srcDir "../protocol/src/main/java"
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.release = 25
+}
+
+processResources {
+	def pluginVersion = project.version.toString()
+	inputs.property "version", pluginVersion
+	filesMatching("plugin.yml") {
+		expand "version": pluginVersion
+	}
+}
+
+jar {
+	from("../LICENSE") {
+		rename { "${it}_skinset" }
+	}
+}
+
+test {
+	useJUnitPlatform()
+}

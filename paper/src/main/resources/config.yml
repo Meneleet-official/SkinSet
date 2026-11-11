@@ -1,0 +1,13 @@
+# SkinSet for Paper
+
+# Players with the SkinSet mod see each other's looks (skin, model, small cape) at once, through this server.
+# Only players who have the mod send or receive anything; everyone else is left alone.
+share-looks: true
+
+# A player can change what others see at most this often (seconds).
+min-interval-seconds: 3
+
+# After a SkinSet player has applied a new skin to their Mojang account, fetch their profile from Mojang and show the new
+# skin to everyone (also players without the mod), without waiting for them to rejoin.
+# Online-mode servers only: on an offline-mode server the ids are not Mojang's, so this is never used there.
+refresh-from-mojang: true

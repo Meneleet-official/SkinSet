@@ -1,0 +1,7 @@
+name: SkinSet
+main: dev.skinset.paper.SkinSetPlugin
+version: '${version}'
+api-version: '26.3'
+description: Players with the SkinSet mod see each other's skins at once; a new skin shows to everyone after it is applied.
+authors: [meneleet, macronux]
+website: https://github.com/Meneleet-official/SkinSet
