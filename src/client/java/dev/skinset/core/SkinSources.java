@@ -7,7 +7,6 @@ import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -24,10 +23,6 @@ public final class SkinSources {
 	public record Fetched(String name, String model, byte[] png) {
 	}
 
-	private static final HttpClient HTTP = HttpClient.newBuilder()
-			.connectTimeout(Duration.ofSeconds(8))
-			.followRedirects(HttpClient.Redirect.NEVER)
-			.build();
 	private static final Pattern NICK = Pattern.compile("[A-Za-z0-9_]{1,16}");
 	private static final Pattern UUID_RE = Pattern.compile("[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}");
 
@@ -119,7 +114,7 @@ public final class SkinSources {
 
 	private static JsonObject getJson(String url, String notFoundKey) throws SkinException {
 		try {
-			HttpResponse<String> r = HTTP.send(request(url), HttpResponse.BodyHandlers.ofString());
+			HttpResponse<String> r = Net.HTTP.send(request(url), HttpResponse.BodyHandlers.ofString());
 			if (r.statusCode() == 204 || r.statusCode() == 404) {
 				throw new SkinException(notFoundKey);
 			}
@@ -140,7 +135,7 @@ public final class SkinSources {
 
 	private static byte[] download(String url) throws SkinException {
 		try {
-			HttpResponse<InputStream> r = HTTP.send(request(url), HttpResponse.BodyHandlers.ofInputStream());
+			HttpResponse<InputStream> r = Net.HTTP.send(request(url), HttpResponse.BodyHandlers.ofInputStream());
 			if (r.statusCode() != 200) {
 				throw new SkinException(r.statusCode() == 429 ? "skinset.error.rate_limited" : "skinset.error.network");
 			}

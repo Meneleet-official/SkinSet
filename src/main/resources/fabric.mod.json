@@ -3,17 +3,27 @@
 	"id": "skinset",
 	"version": "${version}",
 	"name": "SkinSet",
-	"description": "A clean, in-game skin manager. No accounts, no ads, no telemetry.",
-	"authors": ["SkinSet"],
-	"license": "CC0-1.0",
+	"description": "A clean, in-game skin manager. No accounts, no ads, no telemetry. On a server with SkinSet, players see each other's looks at once.",
+	"authors": [
+		{
+			"name": "meneleet",
+			"contact": { "homepage": "https://tapy.me/meneleet" }
+		},
+		{
+			"name": "macronux",
+			"contact": { "homepage": "https://tapy.me/macronux" }
+		}
+	],
+	"license": "ISC",
 	"contact": {
 		"homepage": "https://github.com/Meneleet-official/SkinSet",
 		"sources": "https://github.com/Meneleet-official/SkinSet",
 		"issues": "https://github.com/Meneleet-official/SkinSet/issues"
 	},
 	"icon": "assets/skinset/icon.png",
-	"environment": "client",
+	"environment": "*",
 	"entrypoints": {
+		"main": ["dev.skinset.SkinSetMain"],
 		"client": ["dev.skinset.client.SkinSetClient"]
 	},
 	"mixins": [

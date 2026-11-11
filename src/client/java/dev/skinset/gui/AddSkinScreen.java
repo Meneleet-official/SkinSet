@@ -13,7 +13,6 @@ import net.minecraft.network.chat.Component;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * Add a skin. Tabs: Import (one field for nickname, UUID, https link or file path with its Import button right next to
@@ -56,7 +55,9 @@ final class AddSkinScreen extends Screen {
 		int fieldW = Math.min(420, width - 4 * Chrome.PAD);
 		int importW = Math.max(70, Chrome.buttonWidth(font, Component.translatable("skinset.import")));
 		LinearLayout column = LinearLayout.vertical().spacing(6);
-		column.addChild(new StringWidget(Component.translatable("skinset.add.hint").withStyle(ChatFormatting.GRAY), font));
+		// Wrapped to the width of the field: a long translation must not run off the screen.
+		column.addChild(new net.minecraft.client.gui.components.MultiLineTextWidget(Component.translatable("skinset.add.hint").withStyle(ChatFormatting.GRAY), font)
+				.setMaxWidth(fieldW).setCentered(true));
 		LinearLayout row = column.addChild(LinearLayout.horizontal().spacing(4));
 		String old = input == null ? "" : input.getValue();
 		input = row.addChild(new Ui.FlatEditBox(font, fieldW - importW - 4, 20, Component.translatable("skinset.add.title")));
@@ -146,7 +147,7 @@ final class AddSkinScreen extends Screen {
 		busy = true;
 		importButton.active = false;
 		status.setMessage(Component.translatable("skinset.add.loading"));
-		CompletableFuture.supplyAsync(() -> {
+		dev.skinset.core.Net.supply(() -> {
 			List<SkinSources.Fetched> out = new ArrayList<>();
 			for (Path file : files) {
 				try {
@@ -173,8 +174,28 @@ final class AddSkinScreen extends Screen {
 
 	private void submit() {
 		String text = input.getValue().trim();
-		if (!busy && reviews() && isPlayer(text)) {
-			lookup(text);
+		if (busy || !reviews() || !isPlayer(text)) {
+			importOne();
+			return;
+		}
+		dev.skinset.core.Settings s = dev.skinset.core.Settings.get();
+		if (s.craftyAsked) {
+			lookUpOrImport(s, text);
+			return;
+		}
+		// Once: looking a nickname up tells Crafty.gg whom the player is searching for.
+		minecraft.setScreenAndShow(new net.minecraft.client.gui.screens.ConfirmScreen(yes -> {
+			s.craftyAsked = true;
+			s.craftyHistory = yes;
+			s.save();
+			minecraft.setScreenAndShow(this);
+			lookUpOrImport(s, text);
+		}, Component.translatable("skinset.crafty_consent.title"), Component.translatable("skinset.crafty_consent.text")));
+	}
+
+	private void lookUpOrImport(dev.skinset.core.Settings s, String player) {
+		if (s.craftyHistory) {
+			lookup(player);
 		} else {
 			importOne();
 		}
@@ -189,7 +210,7 @@ final class AddSkinScreen extends Screen {
 		busy = true;
 		importButton.active = false;
 		status.setMessage(Component.translatable("skinset.add.loading"));
-		CompletableFuture.supplyAsync(() -> {
+		dev.skinset.core.Net.supply(() -> {
 			try {
 				return SkinSources.fetch(text);
 			} catch (SkinException e) {

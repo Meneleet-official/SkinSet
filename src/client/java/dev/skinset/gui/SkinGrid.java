@@ -174,6 +174,11 @@ final class SkinGrid extends CardGrid {
 		return -1;
 	}
 
+	@Override
+	Component cardName(int index) {
+		return entries.get(index).skin != null ? Component.literal(entries.get(index).skin.name) : null;
+	}
+
 	private SkinPreset pressed;
 	private String pressedFolder;
 	private double pressX;

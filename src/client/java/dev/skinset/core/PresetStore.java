@@ -3,7 +3,6 @@ package dev.skinset.core;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
-import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -13,15 +12,19 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-/** Local-only preset library: config/skinset/presets.json plus config/skinset/skins/*.png. */
+/** Local-only preset library in the shared folder: one for all accounts, or (a setting) one for each. */
 public final class PresetStore {
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 	/** This game folder's own copy (older versions kept the library here); its skins are moved to the shared library once. */
-	private final Path instanceRoot = FabricLoader.getInstance().getConfigDir().resolve("skinset");
+	private final Path instanceRoot = Platform.configDir().resolve("skinset");
 	/** The folder of every library on this computer, shared by all game folders (modpacks). */
-	private final Path base = sharedRoot();
-	/** The library of the Minecraft account in use: {@code <base>/accounts/<uuid>}, with its own skins, folders and marks. */
+	private final Path base = LibraryPaths.sharedRoot();
+	/** The library in use: {@code <base>/accounts/shared}, or {@code <base>/accounts/<uuid>} when each account has its own. */
 	private Path root;
+	private static final String SHARED = "shared";
+	/** How the libraries are kept. In the shared folder, so every game folder agrees. */
+	private final Path modeFile = base.resolve("library-mode.json");
+	private boolean perAccount;
 	private String account;
 	private long indexStamp;
 	private Path index;
@@ -44,11 +47,47 @@ public final class PresetStore {
 		String selected;
 	}
 
+	private static final class Mode {
+		boolean perAccount;
+	}
+
 	private static final PresetStore INSTANCE = new PresetStore();
 
 	private PresetStore() {
 		migrate();
+		loadMode();
 		useAccount(currentAccount());
+	}
+
+	private void loadMode() {
+		try {
+			if (Files.isRegularFile(modeFile)) {
+				Mode read = GSON.fromJson(Files.readString(modeFile, StandardCharsets.UTF_8), Mode.class);
+				perAccount = read != null && read.perAccount;
+			}
+		} catch (Exception e) {
+			Log.LOG.warn("Could not read {}", modeFile.getFileName(), e);
+		}
+	}
+
+	/** Do all the Minecraft accounts on this computer use one library? */
+	public boolean sharedLibrary() {
+		return !perAccount;
+	}
+
+	/**
+	 * Switches between one library for all accounts and one for each. The accounts' own libraries are never changed:
+	 * turning the common one on copies in whatever it does not have yet, and turning it off goes back to them as they were.
+	 */
+	public synchronized void setSharedLibrary(boolean shared) {
+		if (shared == sharedLibrary()) {
+			return;
+		}
+		perAccount = !shared;
+		Mode mode = new Mode();
+		mode.perAccount = perAccount;
+		write(modeFile, mode);
+		openLibrary(shared);
 	}
 
 	/** The id of the Minecraft account in use (the UUID of the session), or "offline" when there is none. */
@@ -69,21 +108,29 @@ public final class PresetStore {
 	}
 
 	/**
-	 * Switches to the library of another account (loading it); a no-op for the one already in use. The first account
-	 * ever to use SkinSet takes over the old single library, once; every other account starts with an empty one.
+	 * Switches to another account (loading its library when each has its own); a no-op for the one already in use. The
+	 * first account ever to use SkinSet takes over the old single library, once.
 	 */
 	public synchronized void useAccount(String key) {
 		if (key.equals(account)) {
 			return;
 		}
 		account = key;
-		root = base.resolve("accounts").resolve(key.replaceAll("[^A-Za-z0-9._-]", "_"));
+		openLibrary(false);
+	}
+
+	private void openLibrary(boolean merge) {
+		Path own = base.resolve("accounts").resolve(account.replaceAll("[^A-Za-z0-9._-]", "_"));
+		root = perAccount ? own : base.resolve("accounts").resolve(SHARED);
 		index = root.resolve("presets.json");
 		foldersFile = root.resolve("folders.json");
 		orderFile = root.resolve("folder-order.json");
 		layoutFile = root.resolve("layout.json");
-		stateFile = root.resolve("state.json");
+		stateFile = own.resolve("state.json"); // what an account wears stays its own, whichever library it uses
 		boolean adopted = adoptOldLibrary();
+		if (!perAccount && (merge || !Files.isRegularFile(index))) {
+			mergeAccounts(own);
+		}
 		presets.clear();
 		extraFolders.clear();
 		folderOrder.clear();
@@ -96,6 +143,91 @@ public final class PresetStore {
 			state.applied = legacy.appliedPresetId;
 			state.selected = legacy.selectedPresetId;
 			saveState();
+		}
+	}
+
+	/**
+	 * Copies the looks of every account's own library into the common one, skipping pictures it already has. The account
+	 * in use goes first, so that its looks keep their ids (what it wears) and, when the common library is new, its order
+	 * of folders and looks becomes the common order.
+	 */
+	private void mergeAccounts(Path own) {
+		Path accounts = base.resolve("accounts");
+		if (!Files.isDirectory(accounts)) {
+			return;
+		}
+		boolean created = !Files.isRegularFile(index);
+		try (var dirs = Files.list(accounts)) {
+			List<SkinPreset> merged = new ArrayList<>();
+			if (Files.isRegularFile(index)) {
+				List<SkinPreset> read = parseIndex(index);
+				if (read == null) {
+					return; // loading it deals with a damaged index; nothing is written over it here
+				}
+				read.stream().filter(p -> p != null && p.id != null).forEach(merged::add);
+			}
+			java.util.Set<String> pictures = new java.util.HashSet<>();
+			java.util.Set<String> ids = new java.util.HashSet<>();
+			Path skins = root.resolve("skins");
+			Files.createDirectories(skins);
+			for (SkinPreset p : merged) {
+				ids.add(p.id);
+				Path png = skins.resolve(p.id + ".png");
+				if (Files.isRegularFile(png)) {
+					pictures.add(hash(Files.readAllBytes(png)));
+				}
+			}
+			java.util.TreeSet<String> folders = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+			readFolders(foldersFile, folders);
+			int before = merged.size();
+			List<Path> order = new ArrayList<>(dirs.sorted().toList());
+			if (order.remove(own)) {
+				order.add(0, own);
+			}
+			for (Path dir : order) {
+				if (dir.equals(root) || !Files.isRegularFile(dir.resolve("presets.json"))) {
+					continue;
+				}
+				List<SkinPreset> theirs = parseIndex(dir.resolve("presets.json"));
+				if (theirs == null) {
+					continue;
+				}
+				for (SkinPreset p : theirs) {
+					Path png = p == null || p.id == null ? null : dir.resolve("skins").resolve(p.id + ".png");
+					if (png == null || !Files.isRegularFile(png) || !pictures.add(hash(Files.readAllBytes(png)))) {
+						continue;
+					}
+					if (!ids.add(p.id)) {
+						p.id = UUID.randomUUID().toString();
+						ids.add(p.id);
+					}
+					Files.copy(png, skins.resolve(p.id + ".png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+					merged.add(p);
+				}
+				readFolders(dir.resolve("folders.json"), folders);
+			}
+			if (merged.size() > before || !Files.isRegularFile(index)) {
+				SafeFiles.writeKeepingBackup(index, GSON.toJson(merged));
+				SafeFiles.write(foldersFile, GSON.toJson(new ArrayList<>(folders)));
+				if (created) {
+					for (String name : new String[] { "layout.json", "folder-order.json" }) {
+						if (Files.isRegularFile(own.resolve(name)) && !Files.exists(root.resolve(name))) {
+							Files.copy(own.resolve(name), root.resolve(name));
+						}
+					}
+				}
+			}
+		} catch (IOException | RuntimeException e) {
+			Log.LOG.warn("Could not bring the accounts' libraries together", e);
+		}
+	}
+
+	private static void readFolders(Path file, java.util.Collection<String> into) throws IOException {
+		if (Files.isRegularFile(file)) {
+			List<String> names = GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), new TypeToken<List<String>>() { }.getType());
+			if (names != null) {
+				names.stream().filter(n -> n != null && !n.isBlank()).forEach(into::add);
+			}
 		}
 	}
 
@@ -199,28 +331,6 @@ public final class PresetStore {
 		}
 	}
 
-	/**
-	 * The shared library folder: {@code %APPDATA%/SkinSet} on Windows, {@code ~/Library/Application Support/SkinSet} on
-	 * macOS, {@code ~/.local/share/SkinSet} elsewhere. The system property {@code skinset.dir} or the environment
-	 * variable {@code SKINSET_DIR} points it somewhere else (a synced folder, another drive).
-	 */
-	static Path sharedRoot() {
-		String custom = System.getProperty("skinset.dir", System.getenv("SKINSET_DIR"));
-		if (custom != null && !custom.isBlank()) {
-			return Path.of(custom.trim());
-		}
-		String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
-		String home = System.getProperty("user.home", ".");
-		if (os.contains("win")) {
-			String appData = System.getenv("APPDATA");
-			return Path.of(appData != null ? appData : home, "SkinSet");
-		}
-		if (os.contains("mac")) {
-			return Path.of(home, "Library", "Application Support", "SkinSet");
-		}
-		return Path.of(home, ".local", "share", "SkinSet");
-	}
-
 	/** Moves this game folder's skins into the shared library (skipping ones already there), once. */
 	private void migrate() {
 		Path oldIndex = instanceRoot.resolve("presets.json");
@@ -304,6 +414,11 @@ public final class PresetStore {
 		return root;
 	}
 
+	/** The folder that holds every skin: the common library's pictures, or the accounts' libraries when each has its own. */
+	public Path allSkinsFolder() {
+		return perAccount ? base.resolve("accounts") : root.resolve("skins");
+	}
+
 	/** Re-reads the index and PNGs from disk (for people editing skins in an external program). */
 	public void reload() {
 		presets.clear();
@@ -315,52 +430,24 @@ public final class PresetStore {
 
 	// ---- Folders. A folder is a path of names joined by "/": "Anime/Girls" is the folder Girls inside Anime. ----
 
-	private static final int MAX_NAME = 32;
-	private static final int MAX_DEPTH = 6;
-
-	/** Tidies a typed path: names trimmed, empty ones dropped, each at most 32 characters, at most 6 levels. Null when nothing is left. */
 	public static String cleanPath(String text) {
-		if (text == null) {
-			return null;
-		}
-		List<String> parts = new ArrayList<>();
-		for (String raw : text.split("/")) {
-			String n = raw.trim();
-			if (!n.isEmpty() && parts.size() < MAX_DEPTH) {
-				parts.add(n.length() > MAX_NAME ? n.substring(0, MAX_NAME) : n);
-			}
-		}
-		return parts.isEmpty() ? null : String.join("/", parts);
+		return LibraryPaths.cleanPath(text);
 	}
 
-	/** The folder that holds this one, or null for a top-level folder. */
 	public static String parentOf(String path) {
-		int slash = path == null ? -1 : path.lastIndexOf('/');
-		return slash < 0 ? null : path.substring(0, slash);
+		return LibraryPaths.parentOf(path);
 	}
 
-	/** The last name of a path ("Anime/Girls" gives "Girls"). */
 	public static String leafOf(String path) {
-		int slash = path.lastIndexOf('/');
-		return slash < 0 ? path : path.substring(slash + 1);
+		return LibraryPaths.leafOf(path);
 	}
 
-	/** Is {@code path} the folder {@code ancestor} itself or inside it? */
 	public static boolean within(String path, String ancestor) {
-		return path != null && ancestor != null && (path.equalsIgnoreCase(ancestor)
-				|| path.regionMatches(true, 0, ancestor + "/", 0, ancestor.length() + 1));
+		return LibraryPaths.within(path, ancestor);
 	}
 
-	/** Where a folder path ends up when the folder {@code from} moves to {@code to} (null = top level): inner folders follow it. */
 	public static String relocated(String path, String from, String to) {
-		if (path == null || !within(path, from)) {
-			return path;
-		}
-		String rest = path.substring(from.length()); // empty, or "/inner/..."
-		if (to == null || to.isEmpty()) {
-			return rest.isEmpty() ? null : rest.substring(1);
-		}
-		return to + rest;
+		return LibraryPaths.relocated(path, from, to);
 	}
 
 	/** Every folder, sorted: the empty ones made by hand, those some look is in, and all the folders around them. */
@@ -404,29 +491,6 @@ public final class PresetStore {
 		}
 		out.sort(java.util.Comparator.comparingInt(this::orderOf)); // stable: ties stay alphabetical
 		return out;
-	}
-
-	/** Puts folder {@code src} before (or after) its neighbour {@code target}; both must be in the same folder. */
-	public void reorderFolder(String src, String target, boolean after) {
-		String parent = parentOf(src);
-		if (src.equalsIgnoreCase(target) || !java.util.Objects.equals(parent == null ? null : parent.toLowerCase(java.util.Locale.ROOT),
-				parentOf(target) == null ? null : parentOf(target).toLowerCase(java.util.Locale.ROOT))) {
-			return;
-		}
-		List<String> siblings = childFolders(parent);
-		siblings.removeIf(f -> f.equalsIgnoreCase(src));
-		int at = 0;
-		for (int i = 0; i < siblings.size(); i++) {
-			if (siblings.get(i).equalsIgnoreCase(target)) {
-				at = i + (after ? 1 : 0);
-			}
-		}
-		siblings.add(Math.min(at, siblings.size()), src);
-		for (String s : siblings) {
-			folderOrder.removeIf(f -> f.equalsIgnoreCase(s));
-		}
-		folderOrder.addAll(siblings);
-		saveOrder();
 	}
 
 	// ---- One shared order for the folders and the skins of a folder, so they can be mixed. ----
@@ -685,27 +749,6 @@ public final class PresetStore {
 			}
 		}
 		return out;
-	}
-
-	/**
-	 * Puts looks where the player dropped them: they take the place of {@code target} (after it when they came from
-	 * before it, so a drag always moves them past the card they were dropped on). A null target means the end.
-	 */
-	public void reorder(java.util.Collection<SkinPreset> moving, SkinPreset target) {
-		List<SkinPreset> block = new ArrayList<>();
-		for (SkinPreset p : presets) {
-			if (moving.contains(p)) {
-				block.add(p);
-			}
-		}
-		if (block.isEmpty() || block.contains(target)) {
-			return;
-		}
-		boolean fromBefore = target != null && presets.indexOf(block.get(0)) < presets.indexOf(target);
-		presets.removeAll(block);
-		int at = target == null ? presets.size() : presets.indexOf(target) + (fromBefore ? 1 : 0);
-		presets.addAll(Math.max(0, Math.min(at, presets.size())), block);
-		save();
 	}
 
 	public String hashOf(SkinPreset p) {

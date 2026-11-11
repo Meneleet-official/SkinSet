@@ -14,7 +14,8 @@ final class TabBar {
 	enum Tab {
 		SKINS("skinset.tab.skins"),
 		CAPES("skinset.tab.capes"),
-		APPEARANCE("skinset.tab.appearance");
+		APPEARANCE("skinset.tab.appearance"),
+		SETTINGS("skinset.tab.settings");
 
 		final String key;
 
@@ -42,12 +43,13 @@ final class TabBar {
 	private TabBar() {
 	}
 
-	/** The main tabs (looks, capes, settings). Returns the x right of the last tab. */
+	/** The main tabs (looks, capes, appearance, settings). Returns the x right of the last tab. */
 	static int add(Screen screen, Screen parent, Tab current, Consumer<AbstractWidget> addWidget) {
 		return strip(List.of(Tab.values()).stream().map(t -> new Entry(Component.translatable(t.key), t == current, () -> switch (t) {
 			case SKINS -> new SkinSetScreen(parent);
 			case CAPES -> new CapesScreen(parent);
 			case APPEARANCE -> new AppearanceScreen(parent);
+			case SETTINGS -> new SettingsScreen(parent);
 		})).toList(), addWidget);
 	}
 

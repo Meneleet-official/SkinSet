@@ -8,7 +8,6 @@ import dev.skinset.core.SkinSources;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
 
@@ -48,7 +47,7 @@ public final class AccountSkin {
 		}
 		running = true;
 		String uuid = user.getProfileId().toString();
-		CompletableFuture.supplyAsync(() -> {
+		dev.skinset.core.Net.supply(() -> {
 			try {
 				return SkinSources.fetch(uuid);
 			} catch (SkinException e) {

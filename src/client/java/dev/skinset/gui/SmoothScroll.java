@@ -42,6 +42,21 @@ final class SmoothScroll {
 		return true;
 	}
 
+	/** A bar like the card grids', ending at {@code right}: a list that goes on below the edge says so. Call after the widgets are drawn. */
+	void drawBar(net.minecraft.client.gui.GuiGraphicsExtractor g, int right) {
+		if (area == null || area.maxScrollAmount() <= 0) {
+			return;
+		}
+		int h = area.getHeight();
+		int max = area.maxScrollAmount();
+		int x = right - CardGrid.BAR;
+		int thumb = Math.max(20, h * h / (h + max));
+		int y = area.getY() + (int) (area.scrollAmount() / max * (h - thumb));
+		g.fill(x, area.getY(), x + CardGrid.BAR, area.getY() + h, 0x66000000);
+		g.fill(x, y, x + CardGrid.BAR, y + thumb, 0xFFC0C0C0);
+		g.fill(x + CardGrid.BAR - 1, y, x + CardGrid.BAR, y + thumb, 0xFF808080);
+	}
+
 	/** Call once per frame before drawing. */
 	void update() {
 		if (area == null) {

@@ -9,7 +9,6 @@ import net.minecraft.network.chat.Component;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * Capes owned by the Minecraft account. Loaded once per game session and shared by every screen, so switching
@@ -82,7 +81,7 @@ public final class OwnedCapes {
 		state = State.LOADING;
 		Minecraft mc = Minecraft.getInstance();
 		String token = mc.getUser().getAccessToken();
-		CompletableFuture.supplyAsync(() -> {
+		dev.skinset.core.Net.supply(() -> {
 			try {
 				List<CapeApi.Owned> list = CapeApi.list(token);
 				List<byte[]> images = new ArrayList<>();

@@ -162,7 +162,7 @@ final class LookPreview extends AbstractWidget {
 		}
 		if (!emfTried) {
 			emfTried = true;
-			if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("entity_model_features")) {
+			if (dev.skinset.core.Platform.isModLoaded("entity_model_features")) {
 				try {
 					emfEntity = EmfPreviewEntity.attach(s);
 				} catch (Throwable t) {

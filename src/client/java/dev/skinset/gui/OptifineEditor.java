@@ -9,7 +9,6 @@ import net.minecraft.network.chat.Component;
 import java.math.BigInteger;
 import java.net.URI;
 import java.security.SecureRandom;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
 
@@ -27,7 +26,7 @@ final class OptifineEditor {
 		var user = mc.getUser();
 		String serverId = new BigInteger(128, new SecureRandom()).toString(16);
 		status.accept(Component.translatable("skinset.add.loading"));
-		CompletableFuture.runAsync(() -> {
+		dev.skinset.core.Net.run(() -> {
 			try {
 				mc.services().sessionService().joinServer(user.getProfileId(), user.getAccessToken(), serverId);
 			} catch (Exception e) {

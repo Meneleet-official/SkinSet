@@ -453,8 +453,18 @@ abstract class CardGrid extends AbstractWidget {
 		return true;
 	}
 
+	/** What a screen reader says for a card; null when it has no name. */
+	Component cardName(int index) {
+		return null;
+	}
+
 	@Override
 	protected void updateWidgetNarration(NarrationElementOutput output) {
+		int sel = selectedIndex();
+		Component name = sel >= 0 && sel < cardCount() ? cardName(sel) : null;
+		output.add(net.minecraft.client.gui.narration.NarratedElementType.TITLE, name != null
+				? Component.translatable("skinset.narration.card", name, sel + 1, cardCount())
+				: Component.translatable("skinset.narration.grid", cardCount()));
 	}
 
 	final String fit(String s, int maxWidth) {

@@ -2,7 +2,6 @@ package dev.skinset.core;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -14,7 +13,7 @@ import java.util.List;
 /** Small local settings file: config/skinset/settings.json. */
 public final class Settings {
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-	private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("skinset").resolve("settings.json");
+	private static final Path FILE = Platform.configDir().resolve("skinset").resolve("settings.json");
 	private static Settings instance;
 
 	/** Show OptiFine capes of other players (asks s.optifine.net, unencrypted, for each nickname). Only after the player said yes. */
@@ -29,6 +28,10 @@ public final class Settings {
 	public String activeOptifineCape;
 	/** Cape reference (local:ID or optifine:NICK) shown on the local player. Client-side only. null = account cape. */
 	public String activeCapeRef;
+	/** Look nicknames typed for import up on Crafty.gg, to offer every skin the player has worn. Only after the player said yes. */
+	public boolean craftyHistory;
+	/** The player has answered the question about Crafty.gg. */
+	public boolean craftyAsked;
 	/** Personal Crafty.gg key (optional): raises the request limit for skin history. Sent only to api.crafty.gg. */
 	public String craftyKey = "";
 	/** Where the clickable player preview goes on the title screen and the pause menu: left, right or off. */
@@ -46,6 +49,8 @@ public final class Settings {
 	public boolean otherPlayersMinecraftCapes;
 	/** Elytra wear the cape's picture (as with OptiFine and the Capes mod); off gives plain elytra. */
 	public boolean elytraFromCape = true;
+	/** On a server with SkinSet: send the look worn here to it, and show the looks it passes on from other players. */
+	public boolean shareLooks = true;
 
 	/** Show the outer layers as 3D boxes in the previews when the 3D Skin Layers mod is installed. */
 	public boolean layers3d = true;

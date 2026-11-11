@@ -19,7 +19,7 @@ import java.util.function.Predicate;
  * with its layer on is drawn whole in the accent colour; with it off, the same piece shows only its frame, dimmer.
  */
 final class LayerDoll extends AbstractWidget {
-	private static final int S = 5;
+	private static final int S = 3;
 	private static final Identifier HEAD = icon("head");
 	private static final Identifier HEAD_OFF = icon("head_off");
 	private static final Identifier BODY = icon("body");

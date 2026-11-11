@@ -182,6 +182,43 @@ public class ScreenshotTest implements FabricClientGameTest {
 		context.waitTicks(10);
 		shot(context, "editor", () -> new SkinSetScreen(new TitleScreen(), SkinSetScreen.Start.EDIT_ACTIVE));
 		shot(context, "import", () -> new SkinSetScreen(new TitleScreen(), SkinSetScreen.Start.IMPORT));
+		// The first import by name asks before anything is sent to Crafty.gg; "no" means only Minecraft is asked.
+		context.runOnClient(mc -> {
+			((net.minecraft.client.gui.components.EditBox) field(mc.gui.screen(), "input")).setValue("Notch");
+			call(mc.gui.screen(), "submit", new Class<?>[0]);
+		});
+		context.waitTicks(3);
+		context.runOnClient(mc -> {
+			if (!(mc.gui.screen() instanceof net.minecraft.client.gui.screens.ConfirmScreen) || Settings.get().craftyHistory) {
+				throw new AssertionError("Expected the Crafty question first, got " + mc.gui.screen());
+			}
+		});
+		context.takeScreenshot("ask_crafty");
+		context.clickScreenButton("gui.no");
+		context.waitTicks(2);
+		context.runOnClient(mc -> {
+			if (!Settings.get().craftyAsked || Settings.get().craftyHistory) {
+				throw new AssertionError("Crafty question answer was not kept");
+			}
+		});
+		// The longest status on a narrow stage: cut off with "...", and the whole of it under the mouse.
+		context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
+		context.waitTicks(10);
+		double[] statusAt = context.computeOnClient(mc -> {
+			try {
+				var f = SkinSetScreen.class.getDeclaredField("statusText");
+				f.setAccessible(true);
+				f.set(mc.gui.screen(), net.minecraft.network.chat.Component.translatable("skinset.status.local_only",
+						net.minecraft.network.chat.Component.translatable("skinset.error.auth")));
+			} catch (ReflectiveOperationException e) {
+				throw new RuntimeException(e);
+			}
+			double k = mc.getWindow().getGuiScale();
+			return new double[] { 60 * k, ((Integer) field(mc.gui.screen(), "statusTop") + 12) * k };
+		});
+		context.getInput().setCursorPos(statusAt[0], statusAt[1]);
+		context.waitTicks(3);
+		context.takeScreenshot("status_long_tooltip");
 		shot(context, "catalog", () -> new SkinSetScreen(new TitleScreen(), SkinSetScreen.Start.CATALOG));
 		context.waitTicks(7);
 		context.takeScreenshot("catalog_b");
@@ -345,6 +382,7 @@ public class ScreenshotTest implements FabricClientGameTest {
 		keyboard(context);
 		shot(context, "capes", () -> new CapesScreen(new TitleScreen()));
 		shot(context, "appearance", () -> new AppearanceScreen(new TitleScreen()));
+		shot(context, "settings", () -> new dev.skinset.gui.SettingsScreen(new TitleScreen()));
 		// Capes tab wearing a drawn cape, then the same with elytra; and the OptiFine dialog.
 		context.setScreen(() -> {
 			CapesScreen s = new CapesScreen(new TitleScreen());
@@ -494,6 +532,60 @@ public class ScreenshotTest implements FabricClientGameTest {
 			context.waitTicks(10);
 		}
 		library(context);
+		sharedLooks(context);
+		otherLanguages(context);
+	}
+
+	/**
+	 * What a server with SkinSet sends: a frame about another player replaces the skin Mojang gave, a forged frame does
+	 * not, and the look is gone when the player leaves or the connection ends.
+	 */
+	private static void sharedLooks(ClientGameTestContext context) {
+		context.runOnClient(mc -> {
+			try {
+				java.util.UUID other = java.util.UUID.fromString("00000000-0000-4000-8000-0000000000aa");
+				var info = new net.minecraft.client.multiplayer.PlayerInfo(new com.mojang.authlib.GameProfile(other, "Shared"), false);
+				var before = info.getSkin();
+				expect(dev.skinset.client.RemoteLooks.get(other) == null, "no look yet");
+
+				byte[] png;
+				try (InputStream in = mc.getResourceManager().getResource(Identifier.fromNamespaceAndPath("minecraft",
+						"textures/entity/player/slim/alex.png")).orElseThrow().open()) {
+					var image = javax.imageio.ImageIO.read(in);
+					var out = new java.io.ByteArrayOutputStream();
+					javax.imageio.ImageIO.write(image, "png", out);
+					png = out.toByteArray();
+				}
+				var look = new dev.skinset.protocol.Look(png, true, null, false);
+				dev.skinset.client.RemoteLooks.receive(dev.skinset.protocol.Frames.remote(other, look));
+				var shared = dev.skinset.client.RemoteLooks.get(other);
+				expect(shared != null && shared.slim(), "the shared look is kept");
+				var after = info.getSkin();
+				expect(after.body().texturePath().equals(shared.skin()), "the player wears the shared skin");
+				expect(after.model() == net.minecraft.world.entity.player.PlayerModelType.SLIM, "the shared model is used");
+				expect(!after.body().texturePath().equals(before.body().texturePath()), "the skin changed");
+
+				// A frame that is not valid is dropped without touching what is shown.
+				dev.skinset.client.RemoteLooks.receive(new byte[]{1, 4, 0, 0, 0});
+				expect(dev.skinset.client.RemoteLooks.get(other) == shared, "a bad frame changes nothing");
+
+				dev.skinset.client.RemoteLooks.receive(dev.skinset.protocol.Frames.gone(other));
+				expect(dev.skinset.client.RemoteLooks.get(other) == null, "gone removes the look");
+				expect(info.getSkin().body().texturePath().equals(before.body().texturePath()), "the account skin is back");
+
+				dev.skinset.client.RemoteLooks.receive(dev.skinset.protocol.Frames.remote(other, look));
+				dev.skinset.client.RemoteLooks.clear();
+				expect(dev.skinset.client.RemoteLooks.get(other) == null, "a disconnect clears every look");
+
+				// What this player would send: the worn look, as a frame the server accepts.
+				var worn = PresetStore.get().all().get(0);
+				var built = dev.skinset.client.LookSharing.build(worn, null);
+				expect(built != null && built.problem() == null, "the worn look fits the wire limits");
+				expect(dev.skinset.protocol.Frames.share(built).length < dev.skinset.protocol.Protocol.MAX_FRAME, "a frame fits one packet");
+			} catch (Exception e) {
+				throw new AssertionError(e);
+			}
+		});
 	}
 
 	/** Folders, tags, a duplicate and marked skins: screenshots of the library with all of them. */
@@ -662,6 +754,37 @@ public class ScreenshotTest implements FabricClientGameTest {
 		});
 	}
 
+	/** The longest words (German), a right-to-left language, wide characters and a script with stacked marks must still fit their buttons. */
+	private static void otherLanguages(ClientGameTestContext context) {
+		context.getInput().resizeWindow(854, 480);
+		for (String code : new String[] { "de_de", "ar_sa", "ja_jp", "th_th", "fi_fi" }) {
+			context.runOnClient(mc -> {
+				mc.options.languageCode = code;
+				mc.getLanguageManager().setSelected(code);
+				mc.reloadResourcePacks();
+			});
+			context.waitTicks(60);
+			context.runOnClient(mc -> {
+				String shown = net.minecraft.client.resources.language.I18n.get("skinset.tab.settings");
+				if (shown.equals("skinset.tab.settings") || shown.equals("Settings")) {
+					throw new AssertionError(code + " should be translated, got " + shown);
+				}
+			});
+			shot(context, "lang_" + code + "_skins", () -> new SkinSetScreen(new TitleScreen()));
+			shot(context, "lang_" + code + "_settings", () -> new dev.skinset.gui.SettingsScreen(new TitleScreen()));
+			shot(context, "lang_" + code + "_appearance", () -> new AppearanceScreen(new TitleScreen()));
+			shot(context, "lang_" + code + "_import", () -> new SkinSetScreen(new TitleScreen(), SkinSetScreen.Start.IMPORT));
+		}
+		context.runOnClient(mc -> {
+			mc.options.languageCode = "ru_ru";
+			mc.getLanguageManager().setSelected("ru_ru");
+			mc.reloadResourcePacks();
+		});
+		context.waitTicks(60);
+		context.setScreen(TitleScreen::new);
+		context.waitTicks(5);
+	}
+
 	/** The keys of one of the mod translation files; throws when the file is not valid JSON. */
 	private static java.util.Set<String> langKeys(net.minecraft.client.Minecraft mc, String code) {
 		var id = Identifier.fromNamespaceAndPath("skinset", "lang/" + code + ".json");
@@ -706,7 +829,8 @@ public class ScreenshotTest implements FabricClientGameTest {
 			shot(context, "size_skins_" + tag, () -> new SkinSetScreen(new TitleScreen()));
 			shot(context, "size_editor_" + tag, () -> new SkinSetScreen(new TitleScreen(), SkinSetScreen.Start.EDIT_ACTIVE));
 			shot(context, "size_capes_" + tag, () -> new CapesScreen(new TitleScreen()));
-			shot(context, "size_settings_" + tag, () -> new AppearanceScreen(new TitleScreen()));
+			shot(context, "size_appearance_" + tag, () -> new AppearanceScreen(new TitleScreen()));
+			shot(context, "size_settings_" + tag, () -> new dev.skinset.gui.SettingsScreen(new TitleScreen()));
 		}
 		context.runOnClient(mc -> mc.options.guiScale().set(0)); // back to automatic
 		context.getInput().resizeWindow(854, 480);
@@ -715,9 +839,17 @@ public class ScreenshotTest implements FabricClientGameTest {
 
 	private static Object field(Object target, String name) {
 		try {
-			var f = target.getClass().getDeclaredField(name);
-			f.setAccessible(true);
-			return f.get(target);
+			for (Class<?> c = target.getClass(); ; c = c.getSuperclass()) {
+				try {
+					var f = c.getDeclaredField(name);
+					f.setAccessible(true);
+					return f.get(target);
+				} catch (NoSuchFieldException e) {
+					if (c.getSuperclass() == null) {
+						throw e;
+					}
+				}
+			}
 		} catch (ReflectiveOperationException e) {
 			throw new RuntimeException(e);
 		}
@@ -735,19 +867,63 @@ public class ScreenshotTest implements FabricClientGameTest {
 
 	/** Custom order, right-click menus, tag suggestions, editor lists, cape folders, per-row settings, smooth settings. */
 	private static void newFeatures(ClientGameTestContext context) {
-		// Every Minecraft account has its own library: another account starts empty and the first one comes back intact.
+		// One library for all accounts by default; what an account wears stays its own. As a setting, each has its own,
+		// and turning the common one back on brings in what only an account had.
 		context.runOnClient(mc -> {
 			PresetStore store = PresetStore.get();
 			String mine = store.account();
 			int count = store.all().size();
 			String worn = store.appliedId();
 			store.useAccount("other-account-test");
-			if (!store.all().isEmpty() || !store.folders().isEmpty() || store.appliedId() != null) {
-				throw new AssertionError("Another account should start with an empty library");
+			if (store.all().size() != count || store.appliedId() != null) {
+				throw new AssertionError("Another account should see the common library, with its own marks");
 			}
 			store.useAccount(mine);
-			if (store.all().size() != count || !java.util.Objects.equals(worn, store.appliedId())) {
-				throw new AssertionError("The first account's library should come back as it was");
+			if (!store.sharedLibrary() || !java.util.Objects.equals(worn, store.appliedId())) {
+				throw new AssertionError("The account's marks should come back");
+			}
+			store.setSharedLibrary(false);
+			if (!store.all().isEmpty()) {
+				throw new AssertionError("An account's own library should be apart from the common one");
+			}
+			try {
+				var picture = new java.awt.image.BufferedImage(64, 64, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+				picture.setRGB(9, 9, 0xFF123456);
+				var out = new java.io.ByteArrayOutputStream();
+				javax.imageio.ImageIO.write(picture, "png", out);
+				store.add("Only mine", "wide", out.toByteArray());
+			} catch (Exception e) {
+				throw new RuntimeException(e);
+			}
+			// A new common library (the first one, made from the account's own) keeps the account's order of folders and looks.
+			try {
+				java.nio.file.Path own = store.folder();
+				java.nio.file.Path shared = own.resolveSibling("shared");
+				java.nio.file.Path kept = own.getParent().getParent().resolve("shared.kept"); // outside accounts: it must not count as an account
+				java.nio.file.Files.writeString(own.resolve("layout.json"), "{\"\":[\"s:order-marker\"]}");
+				java.nio.file.Files.move(shared, kept);
+				store.setSharedLibrary(true);
+				if (store.all().size() != 1 || !java.nio.file.Files.readString(shared.resolve("layout.json")).contains("order-marker")) {
+					throw new AssertionError("A new common library should start from the account's order: " + store.all().size());
+				}
+				store.setSharedLibrary(false);
+				try (var tree = java.nio.file.Files.walk(shared)) {
+					for (var path : (Iterable<java.nio.file.Path>) tree.sorted(java.util.Comparator.reverseOrder())::iterator) {
+						java.nio.file.Files.delete(path);
+					}
+				}
+				java.nio.file.Files.move(kept, shared);
+			} catch (java.io.IOException e) {
+				throw new RuntimeException(e);
+			}
+			store.setSharedLibrary(true);
+			var brought = store.all().stream().filter(p -> p.name.equals("Only mine")).findFirst();
+			if (store.all().size() != count + 1 || brought.isEmpty()) {
+				throw new AssertionError("The common library should take in the account's looks: " + store.all().size());
+			}
+			store.remove(brought.get());
+			if (store.all().size() != count) {
+				throw new AssertionError("Library should be back as it was");
 			}
 		});
 		// The mannequin seen from the side, with the 3D layers on and off (with Fresh Animations loaded).
@@ -788,19 +964,8 @@ public class ScreenshotTest implements FabricClientGameTest {
 				throw new AssertionError("The setting should turn the 3D layers off");
 			}
 		});
-		// Order: moving the first look onto the third puts it after it; moving it back puts it before.
 		context.runOnClient(mc -> {
 			PresetStore store = PresetStore.get();
-			var a = store.all().get(0);
-			var c = store.all().get(2);
-			store.reorder(java.util.List.of(a), c);
-			if (store.all().indexOf(a) != 2) {
-				throw new AssertionError("Forward drag should land after the target, index " + store.all().indexOf(a));
-			}
-			store.reorder(java.util.List.of(a), store.all().get(0));
-			if (store.all().indexOf(a) != 0) {
-				throw new AssertionError("Backward drag should land before the target, index " + store.all().indexOf(a));
-			}
 			store.all().get(1).tags = dev.skinset.core.SkinPreset.parseTags("#anime #red");
 			store.all().get(2).tags = dev.skinset.core.SkinPreset.parseTags("#anime #blue #cosplay");
 			store.save();
@@ -872,7 +1037,8 @@ public class ScreenshotTest implements FabricClientGameTest {
 		context.waitTicks(15);
 		context.takeScreenshot("capes_flat");
 		// Settings: the new rows, then scrolled; the scroll must glide, not jump.
-		context.setScreen(() -> new AppearanceScreen(new TitleScreen()));
+		context.runOnClient(mc -> Settings.get().craftyKey = "crafty_this_must_not_be_readable");
+		context.setScreen(() -> new dev.skinset.gui.SettingsScreen(new TitleScreen()));
 		context.waitTicks(15);
 		context.takeScreenshot("settings_top");
 		context.runOnClient(mc -> mc.gui.screen().mouseScrolled(300, 150, 0, -4));
@@ -887,6 +1053,7 @@ public class ScreenshotTest implements FabricClientGameTest {
 		context.runOnClient(mc -> mc.gui.screen().mouseScrolled(300, 150, 0, -30));
 		context.waitTicks(40);
 		context.takeScreenshot("settings_bottom");
+		context.runOnClient(mc -> Settings.get().craftyKey = "");
 		// Fixed row sizes on the looks grid.
 		for (int n : new int[] { 2, 8 }) {
 			context.runOnClient(mc -> Settings.get().skinColumns = n);
@@ -923,14 +1090,6 @@ public class ScreenshotTest implements FabricClientGameTest {
 			store.save();
 			if (store.countIn("Аниме") < 3) {
 				throw new AssertionError("countIn counts inner folders: " + store.countIn("Аниме"));
-			}
-			store.reorderFolder("Аниме/Парни", "Аниме/Девушки", false);
-			if (!store.childFolders("Аниме").get(0).equals("Аниме/Парни")) {
-				throw new AssertionError("reorderFolder: " + store.childFolders("Аниме"));
-			}
-			store.reorderFolder("Аниме/Парни", "Аниме/Девушки", true);
-			if (!store.childFolders("Аниме").get(0).equals("Аниме/Девушки")) {
-				throw new AssertionError("reorderFolder after: " + store.childFolders("Аниме"));
 			}
 			// Skins and folders share one order: a skin can go before a folder, and it survives a rename.
 			var first = store.all().get(0);

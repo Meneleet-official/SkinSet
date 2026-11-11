@@ -1,13 +1,12 @@
-# Automatically build the project and run any configured tests for every push
-# and submitted pull request. This can help catch issues that only occur on
-# certain platforms or Java versions, and provides a first line of defence
-# against bad commits.
+# Builds the three jars (Fabric, Paper, NeoForge), runs the tests, and opens every screen of the Fabric mod in a
+# virtual display for screenshots. Runs for every push and pull request.
 
 name: build
 on: [pull_request, push]
 
 jobs:
   build:
+    # Fabric mod and Paper plugin (one Gradle build), unit tests included
     runs-on: ubuntu-24.04
     steps:
       - name: checkout repository
@@ -23,8 +22,57 @@ jobs:
         run: chmod +x ./gradlew
       - name: build
         run: ./gradlew build
-      - name: capture build artifacts
+      - name: capture fabric jar
         uses: actions/upload-artifact@v7
         with:
-          name: Artifacts
-          path: build/libs/
+          name: skinset-fabric
+          path: build/libs/skinset-fabric-*[0-9].jar
+      - name: capture paper jar
+        uses: actions/upload-artifact@v7
+        with:
+          name: skinset-paper
+          path: paper/build/libs/skinset-paper-*[0-9].jar
+
+  neoforge:
+    # NeoForge mod: a Gradle build of its own (ModDevGradle), sharing the code of the Fabric one
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v6
+      - name: setup jdk
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+      - name: make gradle wrapper executable
+        run: chmod +x ./gradlew
+      - name: build
+        run: ./gradlew -p neoforge build
+      - name: capture neoforge jar
+        uses: actions/upload-artifact@v7
+        with:
+          name: skinset-neoforge
+          path: neoforge/build/libs/skinset-neoforge-*[0-9].jar
+
+  gametest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v6
+      - name: setup jdk
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+      - name: make gradle wrapper executable
+        run: chmod +x ./gradlew
+      - name: install a virtual display
+        run: sudo apt-get update && sudo apt-get install -y xvfb libgl1-mesa-dri
+      - name: client game test (opens every screen)
+        run: xvfb-run -a -s "-screen 0 2560x1440x24" ./gradlew runClientGameTest
+      - name: capture screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Screenshots
+          path: build/run/clientGameTest/screenshots/

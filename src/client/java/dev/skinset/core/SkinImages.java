@@ -72,11 +72,6 @@ public final class SkinImages {
 		}
 	}
 
-	/** Kept for callers that only want validation. */
-	public static void validate(byte[] png) throws SkinException {
-		normalize(png);
-	}
-
 	/** Slim (Alex) skins leave the last arm column unused (transparent); classic skins paint it. */
 	static boolean looksSlim(BufferedImage img) {
 		return columnTransparent(img, 55, 20, 31) && columnTransparent(img, 47, 52, 63);

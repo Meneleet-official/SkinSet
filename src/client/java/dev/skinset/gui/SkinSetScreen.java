@@ -26,7 +26,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
 /**
@@ -97,7 +96,7 @@ public final class SkinSetScreen extends Screen {
 		int tabsEnd = TabBar.add(this, parent, TabBar.Tab.SKINS, this::addRenderableWidget);
 
 		// Search lives in the top bar, right of the tabs.
-		int searchX = Math.max(tabsEnd + 8, width - Chrome.PAD - 160);
+		int searchX = Math.min(Math.max(tabsEnd + 8, width - Chrome.PAD - 160), width - Chrome.PAD - 50);
 		String oldQuery = search == null ? "" : search.getValue();
 		String keepFolder = grid == null ? null : grid.folder(); // a dialog or a resize must not throw you out of the folder
 		search = addRenderableWidget(new Ui.FlatEditBox(font, searchX, 5, width - Chrome.PAD - searchX, 18, Component.translatable("skinset.search")));
@@ -105,22 +104,19 @@ public final class SkinSetScreen extends Screen {
 		search.setMaxLength(32);
 		search.setValue(oldQuery);
 
-		// Bottom bar: how to use it on the left, Done on the right (adding is the "+" card at the end of the grid).
+		// Bottom bar: Add always in reach (the "+" card is at the end of the grid), how to use it, Done on the right.
 		Button done = Chrome.button("gui.done", b -> onClose(), this::addRenderableWidget);
-		Button openFolder = Chrome.button("skinset.folder.short", b -> {
-			if (!openSkinsFolder()) {
-				say(Component.translatable("skinset.error.io").withStyle(ChatFormatting.RED));
-			}
-		}, this::addRenderableWidget);
-		Chrome.footer(this, font, List.of(openFolder), List.of(done));
-		hintLeft = openFolder.getX() + openFolder.getWidth() + Chrome.PAD;
+		Button add = Chrome.button("skinset.add.short", Ui.Style.PRIMARY,
+				b -> minecraft.setScreenAndShow(new AddSkinScreen(SkinSetScreen.this, importer())), this::addRenderableWidget);
+		Chrome.footer(this, font, List.of(add), List.of(done));
+		hintLeft = add.getX() + add.getWidth() + Chrome.PAD;
 		hintRight = done.getX() - Chrome.PAD;
 
 		// Stage: preview, name, Wear, Edit | Copy | Delete, status. The whole block is centred vertically.
 		int inner = leftWidth - 2 * 12;
 		// The buttons live in a dock fixed to the bottom of the panel; the preview takes what is left above.
 		dockTop = bottom - 8 - 44;
-		int statusBlock = 32; // three lines of status
+		int statusBlock = 43; // a line of tags and three lines of status
 		int previewHeight = Math.max(60, Math.min(190, dockTop - 15 - top - 8 - statusBlock - 4));
 		int previewWidth = previewHeight * 3 / 4;
 		int blockTop = top + Math.max(8, (dockTop - 15 - top - statusBlock - previewHeight) / 2);
@@ -371,12 +367,13 @@ public final class SkinSetScreen extends Screen {
 		Component shown = store.writeFailed() ? Component.translatable("skinset.error.save").withStyle(ChatFormatting.RED)
 				: statusText.getString().isEmpty() || AppearanceService.syncing() ? AppearanceService.status() : statusText;
 		int top = statusTop;
+		var statusLines = font.split(shown, textWidth);
 		String tags = selected == null ? "" : selected.tagsText();
-		if (!tags.isEmpty()) {
+		if (!tags.isEmpty() && statusLines.size() <= 3) { // a longer message takes the place of the tags
 			Ui.centered(g, font, Component.literal(tags), centerX, top, textWidth, Ui.accent());
 			top += 11;
 		}
-		Ui.wrapped(g, font, shown, centerX, top, textWidth, Ui.MUTED, tags.isEmpty() ? 3 : 2);
+		Ui.status(g, font, shown, centerX, top, textWidth, Ui.MUTED, 4, mouseX, mouseY);
 		Chrome.hint(g, font, this, Component.translatable("skinset.hint"), hintLeft, hintRight);
 		int emptyY = grid.getY() + grid.getHeight() / 2 - 10;
 		if (store.all().isEmpty()) {
@@ -559,11 +556,6 @@ public final class SkinSetScreen extends Screen {
 		return new LookPreview.Look(LookPreview.withCape(s != null ? s : own, selected.cape, own), LookPreview.layersOf(selected.layersOn), false);
 	}
 
-	private PlayerSkin selectedSkin() {
-		PlayerSkin skin = selected == null ? null : textures.skinOf(selected);
-		return skin != null ? skin : minecraft.getSkinManager().createLookup(minecraft.getGameProfile(), false).get();
-	}
-
 	private SkinPreset appliedLook() {
 		SkinPreset local = LocalAppearance.skin();
 		return local != null ? store.byId(local.id) : store.byId(store.appliedId());
@@ -592,7 +584,11 @@ public final class SkinSetScreen extends Screen {
 		boolean has = selected != null;
 		boolean worn = has && selected == appliedLook();
 		apply.active = has && !worn;
-		apply.setMessage(Component.translatable(worn ? "skinset.worn" : "skinset.apply"));
+		Component applyLabel = Component.translatable(worn ? "skinset.worn" : "skinset.apply");
+		if (worn && font.width(applyLabel) > apply.getWidth() - 12) {
+			applyLabel = Component.literal("✔"); // a long translation must not end in "..." on the one button that says what is worn
+		}
+		apply.setMessage(applyLabel);
 		edit.active = has;
 		boolean bulk = !marked.isEmpty();
 		bulkDelete.visible = bulk;
@@ -836,20 +832,7 @@ public final class SkinSetScreen extends Screen {
 
 	/** Opens the folder with the skin PNGs in the system file manager. Returns false if that failed. */
 	static boolean openSkinsFolder() {
-		try {
-			Path folder = PresetStore.get().folder().resolve("skins");
-			Files.createDirectories(folder);
-			String dir = folder.toString();
-			String[] cmd = switch (Util.getPlatform()) {
-				case WINDOWS -> new String[] { "explorer", dir };
-				case OSX -> new String[] { "open", dir };
-				default -> new String[] { "xdg-open", dir };
-			};
-			new ProcessBuilder(cmd).start();
-			return true;
-		} catch (Exception e) {
-			return false;
-		}
+		return openPath(PresetStore.get().allSkinsFolder());
 	}
 
 	/** Ctrl+V on the screen: imports a nickname, UUID or link from the clipboard. */
@@ -880,7 +863,7 @@ public final class SkinSetScreen extends Screen {
 	/** Runs blocking work off-thread, then shows the result or error on the render thread. */
 	private <T> void run(Work<T> work, Done<T> done) {
 		jobs++;
-		CompletableFuture.supplyAsync(() -> {
+		dev.skinset.core.Net.supply(() -> {
 			try {
 				return work.call();
 			} catch (SkinException e) {

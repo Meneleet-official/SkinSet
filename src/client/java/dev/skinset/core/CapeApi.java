@@ -7,7 +7,6 @@ import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -23,10 +22,6 @@ public final class CapeApi {
 	private static final String PROFILE = "https://api.minecraftservices.com/minecraft/profile";
 	private static final String ACTIVE = PROFILE + "/capes/active";
 	private static final int MAX_CAPE_BYTES = 256 * 1024;
-	private static final HttpClient HTTP = HttpClient.newBuilder()
-			.connectTimeout(Duration.ofSeconds(8))
-			.followRedirects(HttpClient.Redirect.NEVER)
-			.build();
 
 	private CapeApi() {
 	}
@@ -71,7 +66,7 @@ public final class CapeApi {
 			if (!"https".equals(uri.getScheme()) || uri.getHost() == null || !uri.getHost().endsWith(".minecraft.net")) {
 				throw new SkinException("skinset.error.bad_host");
 			}
-			HttpResponse<InputStream> r = HTTP.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15)).GET().build(),
+			HttpResponse<InputStream> r = Net.HTTP.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15)).GET().build(),
 					HttpResponse.BodyHandlers.ofInputStream());
 			if (r.statusCode() != 200) {
 				throw new SkinException("skinset.error.network");
@@ -97,7 +92,7 @@ public final class CapeApi {
 
 	private static HttpResponse<String> send(HttpRequest req) throws SkinException {
 		try {
-			return HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+			return Net.HTTP.send(req, HttpResponse.BodyHandlers.ofString());
 		} catch (IOException e) {
 			throw new SkinException("skinset.error.network", e);
 		} catch (InterruptedException e) {

@@ -4,6 +4,7 @@ import com.mojang.authlib.GameProfile;
 import dev.skinset.cape.CapeTextures;
 import dev.skinset.cape.CapeProviders;
 import dev.skinset.client.LocalAppearance;
+import dev.skinset.client.RemoteLooks;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.core.ClientAsset;
@@ -29,7 +30,9 @@ public abstract class PlayerInfoMixin {
 			PlayerSkin skin = cir.getReturnValue();
 			GameProfile profile = getProfile();
 			Minecraft mc = Minecraft.getInstance();
-			boolean self = mc.getUser() != null && mc.getUser().getProfileId().equals(profile.id());
+			// An offline-mode server gives a signed-in player another id than the session's.
+			boolean self = (mc.getUser() != null && mc.getUser().getProfileId().equals(profile.id()))
+					|| (mc.player != null && mc.player.getUUID().equals(profile.id()));
 
 			if (self) {
 				// Local look: shown at once, also when Mojang is slow, limited or the account is offline.
@@ -55,6 +58,25 @@ public abstract class PlayerInfoMixin {
 						return;
 					}
 				}
+			}
+
+			// A look another player shared through a server with SkinSet: shown at once, before Mojang has it.
+			RemoteLooks.Entry shared = self ? null : RemoteLooks.get(profile.id());
+			if (shared != null) {
+				ClientAsset.ResourceTexture body = new ClientAsset.ResourceTexture(shared.skin(), shared.skin());
+				skin = new PlayerSkin(body, skin.cape(), skin.elytra(), shared.slim() ? PlayerModelType.SLIM : PlayerModelType.WIDE, skin.secure());
+				if (shared.cape() != null) {
+					ClientAsset.ResourceTexture texture = new ClientAsset.ResourceTexture(shared.cape().id(), shared.cape().id());
+					cir.setReturnValue(skin.with(PlayerSkin.Patch.create(
+							Optional.empty(), Optional.of(texture),
+							dev.skinset.core.Settings.get().elytraFromCape ? Optional.of(texture) : Optional.empty(), Optional.empty())));
+					return;
+				}
+				if (shared.hideCape()) {
+					cir.setReturnValue(new PlayerSkin(skin.body(), null, null, skin.model(), skin.secure()));
+					return;
+				}
+				cir.setReturnValue(skin);
 			}
 
 			CapeTextures.Tex cape = CapeProviders.forPlayer(profile.id(), profile.name(), skin.cape() != null);

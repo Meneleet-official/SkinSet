@@ -11,7 +11,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.PlayerModelPart;
 
-import java.util.concurrent.CompletableFuture;
 
 /**
  * Applies a look: instantly on this machine (skin, cape, outer layers), then to the Minecraft account in the background.
@@ -122,7 +121,7 @@ public final class AppearanceService {
 		}
 		boolean slim = p.slim();
 		String cape = p.cape;
-		CompletableFuture.runAsync(() -> {
+		dev.skinset.core.Net.run(() -> {
 			try {
 				String skin = PresetStore.hash(png) + (slim ? ":slim" : ":wide");
 				if (!skin.equals(skinSent)) {
@@ -153,6 +152,7 @@ public final class AppearanceService {
 				PresetStore.get().setAppliedId(p.id);
 				s.save();
 				status = Component.translatable("skinset.applied", p.name).withStyle(ChatFormatting.GREEN);
+				LookSharing.applied();
 				return;
 			}
 			String key = error.key();

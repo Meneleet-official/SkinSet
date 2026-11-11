@@ -27,7 +27,6 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 
 /**
@@ -86,10 +85,11 @@ final class ExternalImportScreen extends Screen {
 		refreshButtons();
 		Chrome.footer(this, font, List.of(all, none), List.of(importButton, back));
 
-		// Sources: the apps SkinSet knows where to look for, each in one click; below, any folder.
+		// Sources: the apps SkinSet knows where to look for, each in one click; below, any folder. The Modrinth App is
+		// not offered until its skin storage has been checked on real data (the scan for it is still in scanApp).
 		int bx = x;
 		String[][] sources = { { "skinset.apps.launcher", "launcher" }, { "skinset.apps.prism", "prism" },
-				{ "skinset.apps.modrinth", "modrinth" }, { "skinset.apps.skinshuffle", "skinshuffle" } };
+				{ "skinset.apps.skinshuffle", "skinshuffle" } };
 		for (String[] src : sources) {
 			String id = src[1];
 			Button b = addRenderableWidget(Ui.builder(Component.translatable(src[0]), btn -> scanApp(id)).bounds(bx, top, 0, 20).build());
@@ -392,7 +392,7 @@ final class ExternalImportScreen extends Screen {
 			case "modrinth" -> win ? List.of(roaming.resolve("ModrinthApp"))
 					: mac ? List.of(support.resolve("com.modrinth.theseus"))
 					: List.of(share.resolve("ModrinthApp"), share.resolve("com.modrinth.theseus"));
-			case "skinshuffle" -> List.of(net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir().resolve("skinshuffle"),
+			case "skinshuffle" -> List.of(dev.skinset.core.Platform.configDir().resolve("skinshuffle"),
 					launcherDir().resolve("config").resolve("skinshuffle"));
 			default -> List.of();
 		};
@@ -412,7 +412,7 @@ final class ExternalImportScreen extends Screen {
 		}
 		busy = true;
 		status = Component.translatable("skinset.apps.searching");
-		CompletableFuture.supplyAsync(() -> {
+		dev.skinset.core.Net.supply(() -> {
 			try {
 				Set<String> have = PresetStore.get().hashes();
 				List<Found> out = new ArrayList<>();

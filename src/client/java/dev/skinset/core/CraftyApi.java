@@ -256,8 +256,7 @@ public final class CraftyApi {
 	}
 
 	static String userAgent() {
-		String version = net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer("skinset")
-				.map(c -> c.getMetadata().getVersion().getFriendlyString()).orElse("dev");
+		String version = Platform.version() != null ? Platform.version() : "dev";
 		return "SkinSet/" + version + " (" + CONTACT + ")";
 	}
 

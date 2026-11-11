@@ -1,7 +1,7 @@
 package dev.skinset.client;
 
 import dev.skinset.core.Settings;
-import net.fabricmc.loader.api.FabricLoader;
+import dev.skinset.core.Platform;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.model.player.PlayerModel;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
@@ -25,7 +25,7 @@ public final class SkinLayers3D {
 	/** Marks the render state of the big mannequin, so the model hook knows which draws are ours. */
 	public static final int MANNEQUIN_ID = -0x5EE7;
 
-	private static final boolean PRESENT = FabricLoader.getInstance().isModLoaded("skinlayers3d");
+	private static final boolean PRESENT = Platform.isModLoaded("skinlayers3d");
 	private static boolean broken;
 	/** Shared player models that carry our meshes right now, so a real player drawn next never inherits them. */
 	private static final Set<Object> TAINTED = Collections.newSetFromMap(new IdentityHashMap<>());

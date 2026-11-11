@@ -10,7 +10,7 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Registers cape PNGs as dynamic textures. Render thread only; textures live until the game exits (they are small). */
+/** Registers cape PNGs as dynamic textures. Render thread only. */
 public final class CapeTextures {
 	public record Tex(Identifier id, int width, int height) {
 	}
@@ -23,6 +23,13 @@ public final class CapeTextures {
 	/** Already registered texture for this key, or null. Cheap; no I/O. */
 	public static Tex get(String key) {
 		return REGISTERED.get(key);
+	}
+
+	public static void release(String key) {
+		Tex tex = REGISTERED.remove(key);
+		if (tex != null) {
+			Minecraft.getInstance().getTextureManager().release(tex.id());
+		}
 	}
 
 	public static Tex register(String key, byte[] png) throws IOException {

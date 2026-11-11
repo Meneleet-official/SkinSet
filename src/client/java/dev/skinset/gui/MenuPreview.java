@@ -1,6 +1,6 @@
 package dev.skinset.gui;
 
-import net.fabricmc.fabric.api.client.screen.v1.Screens;
+import dev.skinset.core.Platform;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -43,7 +43,7 @@ public final class MenuPreview {
 		// the layout), the player stands right above it. Without such a button: a quarter of the way down.
 		int buttonY = height / 4 + 24 + h + 4;
 		int lowest = -1;
-		for (var w0 : Screens.getWidgets(screen)) {
+		for (var w0 : Platform.widgets(screen)) {
 			if (w0 instanceof Button && w0.getWidth() >= 90 && w0.getHeight() >= 18
 					&& Math.abs(w0.getX() + w0.getWidth() / 2 - width / 2) < column + 56) {
 				lowest = Math.max(lowest, w0.getY());
@@ -54,11 +54,11 @@ public final class MenuPreview {
 		}
 		buttonY = Math.max(h + 8, Math.min(height - 24, buttonY));
 		p.setY(buttonY - 4 - h);
-		Screens.getWidgets(screen).add(p);
+		Platform.widgets(screen).add(p);
 		// A plain vanilla button, so it matches the menu and follows resource packs.
 		Button open = Button.builder(Component.translatable("skinset.open"), b -> mc.setScreenAndShow(new SkinSetScreen(screen)))
 				.bounds(slotX + (slot - bw) / 2, buttonY, bw, 20).build();
-		Screens.getWidgets(screen).add(open);
+		Platform.widgets(screen).add(open);
 		return true;
 	}
 }

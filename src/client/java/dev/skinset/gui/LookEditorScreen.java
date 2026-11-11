@@ -120,26 +120,7 @@ final class LookEditorScreen extends Screen {
 		name.setValue(oldName);
 		name.setResponder(s -> save.active = !s.isBlank());
 
-		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.tags")));
-		String oldTags = tags == null ? look.tagsText() : tags.getValue();
-		tags = column.addChild(new Ui.FlatEditBox(font, fullW, 18, Component.translatable("skinset.editor.tags")));
-		tags.setMaxLength(320);
-		tags.setHint(Component.translatable("skinset.editor.tags_hint").withStyle(ChatFormatting.DARK_GRAY));
-		tags.setValue(oldTags);
-		// A drop-down with the tags that already exist: tick them, rename them, delete them, or make a new one.
-		Ui.FlatButton pickTags = column.addChild(Ui.button(Component.translatable("skinset.editor.pick_tags"), Ui.Style.ACTION, b -> openTagList(b)));
-		pickTags.setWidth(fullW);
-
-		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.folder")));
-		String oldFolder = folder == null ? (look.folder == null ? "" : look.folder) : folder.getValue();
-		folder = column.addChild(new Ui.FlatEditBox(font, fullW, 18, Component.translatable("skinset.editor.folder")));
-		folder.setMaxLength(120);
-		folder.setHint(Component.translatable("skinset.editor.folder_hint").withStyle(ChatFormatting.DARK_GRAY));
-		folder.setValue(oldFolder);
-		Ui.FlatButton pickFolder = column.addChild(Ui.button(Component.translatable("skinset.editor.pick_folder"), Ui.Style.ACTION, b -> openFolderList(b)));
-		pickFolder.setWidth(fullW);
-
-		// Model: two flat tabs, the chosen one is highlighted.
+		// Model: two flat tabs, the chosen one is highlighted. What the look is comes first, how it is filed after.
 		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.model")));
 		LinearLayout models = column.addChild(LinearLayout.horizontal().spacing(4));
 		classic = models.addChild(Ui.button(Component.translatable("skinset.model.wide"), Ui.Style.TAB, b -> setModel("wide")));
@@ -166,6 +147,25 @@ final class LookEditorScreen extends Screen {
 				layers.add(id);
 			}
 		}, () -> manageLayers));
+
+		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.tags")));
+		String oldTags = tags == null ? look.tagsText() : tags.getValue();
+		tags = column.addChild(new Ui.FlatEditBox(font, fullW, 18, Component.translatable("skinset.editor.tags")));
+		tags.setMaxLength(320);
+		tags.setHint(Component.translatable("skinset.editor.tags_hint").withStyle(ChatFormatting.DARK_GRAY));
+		tags.setValue(oldTags);
+		// A drop-down with the tags that already exist: tick them, rename them, delete them, or make a new one.
+		Ui.FlatButton pickTags = column.addChild(Ui.button(Component.translatable("skinset.editor.pick_tags"), Ui.Style.ACTION, b -> openTagList(b)));
+		pickTags.setWidth(fullW);
+
+		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.folder")));
+		String oldFolder = folder == null ? (look.folder == null ? "" : look.folder) : folder.getValue();
+		folder = column.addChild(new Ui.FlatEditBox(font, fullW, 18, Component.translatable("skinset.editor.folder")));
+		folder.setMaxLength(120);
+		folder.setHint(Component.translatable("skinset.editor.folder_hint").withStyle(ChatFormatting.DARK_GRAY));
+		folder.setValue(oldFolder);
+		Ui.FlatButton pickFolder = column.addChild(Ui.button(Component.translatable("skinset.editor.pick_folder"), Ui.Style.ACTION, b -> openFolderList(b)));
+		pickFolder.setWidth(fullW);
 
 		ScrollableLayout scroll = new ScrollableLayout(minecraft, column, bottom - top - 2 * Chrome.PAD);
 		scroll.setMinWidth(panelW);
@@ -447,12 +447,13 @@ final class LookEditorScreen extends Screen {
 	private void drawContent(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
 		smooth.update();
 		super.extractRenderState(g, mouseX, mouseY, partialTick);
+		smooth.drawBar(g, width - Chrome.PAD - 2);
 		g.centeredText(font, title, width / 2, (Chrome.HEADER - 8) / 2, Chrome.WHITE);
 		int y = preview.getY() + preview.getHeight() + 4;
 		g.centeredText(font, Component.translatable("skinset.rotate"), leftWidth / 2, y, Chrome.MUTED);
 		Component shown = OwnedCapes.state() == OwnedCapes.State.LOADING && status.getString().isEmpty()
 				? Component.translatable("skinset.add.loading") : status;
-		Chrome.centeredWrapped(g, font, shown, leftWidth / 2, y + 11, leftWidth - 2 * Chrome.PAD, Ui.accent(), 2);
+		Ui.status(g, font, shown, leftWidth / 2, y + 11, leftWidth - 2 * Chrome.PAD, Ui.accent(), 2, mouseX, mouseY);
 	}
 
 	@Override

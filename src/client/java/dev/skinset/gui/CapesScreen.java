@@ -24,7 +24,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
 /**
@@ -71,7 +70,7 @@ public final class CapesScreen extends Screen {
 		int tabsEnd = TabBar.add(this, parent, TabBar.Tab.CAPES, this::addRenderableWidget);
 
 		// Top bar: type a name and its OptiFine cape is looked up by itself and added to the list when found.
-		int nickX = Math.max(tabsEnd + 8, width - Chrome.PAD - 170);
+		int nickX = Math.min(Math.max(tabsEnd + 8, width - Chrome.PAD - 170), width - Chrome.PAD - 50);
 		String oldNick = nick == null ? "" : nick.getValue();
 		nick = addRenderableWidget(new Ui.FlatEditBox(font, nickX, 5, width - Chrome.PAD - nickX, 18, Component.translatable("skinset.cape.nick_hint")));
 		nick.setMaxLength(16);
@@ -234,7 +233,7 @@ public final class CapesScreen extends Screen {
 				shown = OwnedCapes.error().copy().withStyle(ChatFormatting.RED);
 			}
 		}
-		Chrome.centeredWrapped(g, font, shown, centerX, y, textWidth, Chrome.WHITE, 2);
+		Ui.status(g, font, shown, centerX, y, textWidth, Chrome.WHITE, 2, mouseX, mouseY);
 		Chrome.hint(g, font, this, Component.translatable("skinset.cape.hint"), hintLeft, hintRight);
 		refreshButtons();
 	}
@@ -302,7 +301,7 @@ public final class CapesScreen extends Screen {
 		String capeId = ref.startsWith("mojang:") ? ref.substring(7) : null;
 		busy = true;
 		say(Component.translatable("skinset.applying"));
-		CompletableFuture.runAsync(() -> {
+		dev.skinset.core.Net.run(() -> {
 			try {
 				CapeApi.setActive(token, capeId);
 			} catch (SkinException e) {
@@ -395,7 +394,7 @@ public final class CapesScreen extends Screen {
 			return;
 		}
 		say(Component.translatable("skinset.add.loading"));
-		CompletableFuture.supplyAsync(() -> {
+		dev.skinset.core.Net.supply(() -> {
 			List<Found> found = new java.util.ArrayList<>();
 			String uuid = null;
 			try {
@@ -462,7 +461,7 @@ public final class CapesScreen extends Screen {
 			return;
 		}
 		say(Component.translatable("skinset.add.loading"));
-		CompletableFuture.supplyAsync(() -> {
+		dev.skinset.core.Net.supply(() -> {
 			try {
 				return dev.skinset.cape.OptifineCapes.fetch(name);
 			} catch (SkinException e) {
@@ -529,6 +528,11 @@ public final class CapesScreen extends Screen {
 				}
 			}
 			return -1;
+		}
+
+		@Override
+		Component cardName(int index) {
+			return choices.get(index).label();
 		}
 
 		/** Like the skins: a click selects, two in a row wear, Ctrl/Shift + click marks. */

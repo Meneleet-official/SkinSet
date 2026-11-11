@@ -3,7 +3,6 @@ package dev.skinset.core;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -12,7 +11,6 @@ import java.util.UUID;
 
 /** Applies a skin to the signed-in account. The access token is used for one request and never stored or logged. */
 public final class SkinUploader {
-	private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
 	private static final long MIN_INTERVAL_MS = 15_000;
 	private static volatile long lastUpload;
 
@@ -42,7 +40,7 @@ public final class SkinUploader {
 					.header("Content-Type", "multipart/form-data; boundary=" + boundary)
 					.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
 					.build();
-			HttpResponse<Void> response = HTTP.send(req, HttpResponse.BodyHandlers.discarding());
+			HttpResponse<Void> response = Net.HTTP.send(req, HttpResponse.BodyHandlers.discarding());
 			int code = response.statusCode();
 			// Any answer from Mojang counts against the cooldown, including rejections; only network failures are exempt.
 			lastUpload = System.currentTimeMillis();

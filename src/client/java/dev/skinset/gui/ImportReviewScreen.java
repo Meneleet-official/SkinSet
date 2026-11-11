@@ -273,6 +273,11 @@ final class ImportReviewScreen extends Screen {
 		}
 
 		@Override
+		Component cardName(int index) {
+			return Component.literal(items.get(index).name);
+		}
+
+		@Override
 		void clicked(int index) {
 			Item item = items.get(index);
 			item.chosen = !item.chosen;

@@ -24,6 +24,9 @@ repositories {
 	// for more information about repositories.
 }
 
+// The wire protocol is plain Java shared with the Paper plugin and the NeoForge build: compiled into this jar from its own folder.
+sourceSets.main.java.srcDir "protocol/src/main/java"
+
 loom {
 	splitEnvironmentSourceSets()
 
@@ -61,6 +64,12 @@ dependencies {
 	// 3D Skin Layers: the mannequin and the cards turn the outer layers into 3D when it is installed (see SkinLayers3DCompat).
 	clientCompileOnly "maven.modrinth:3dskinlayers:gjM2TO0L"
 
+	// Plain tests of the logic that needs no running game (./gradlew test, part of build).
+	testImplementation sourceSets.client.output
+	testImplementation sourceSets.client.compileClasspath
+	testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
+	testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.11.4"
+
 	gametestImplementation sourceSets.client.output
 	gametestRuntimeOnly "maven.modrinth:entity-model-features:3.3.12-fabric-26.3"
 	gametestRuntimeOnly "maven.modrinth:entitytexturefeatures:7.2.6-fabric-26.3"
@@ -77,6 +86,14 @@ tasks.named("runClientGameTest") {
 	dependsOn "copyDevPacks"
 	// The test must never touch the real shared skin library in the user's profile.
 	systemProperty "skinset.dir", layout.buildDirectory.dir("run/clientGameTest/skinset-shared").get().asFile.absolutePath
+}
+
+test {
+	useJUnitPlatform()
+}
+
+base {
+	archivesName = "skinset-fabric"
 }
 
 processResources {

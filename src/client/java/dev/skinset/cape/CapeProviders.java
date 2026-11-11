@@ -21,11 +21,10 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 
 /**
@@ -78,7 +77,18 @@ public final class CapeProviders {
 			.followRedirects(HttpClient.Redirect.NORMAL)
 			.build();
 	private static final Semaphore SLOTS = new Semaphore(4);
-	private static final Map<String, Entry> CACHE = new ConcurrentHashMap<>();
+	/** Busy servers show hundreds of players; the capes not seen for longest make room. Render thread only. */
+	private static final int MAX_ENTRIES = 512;
+	private static final Map<String, CapeProviders.Entry> CACHE = new LinkedHashMap<>(64, 0.75f, true) {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<String, CapeProviders.Entry> eldest) {
+			if (size() <= MAX_ENTRIES) {
+				return false;
+			}
+			CapeTextures.release(eldest.getKey());
+			return true;
+		}
+	};
 
 	private static final class Entry {
 		volatile CapeTextures.Tex tex;
@@ -87,6 +97,12 @@ public final class CapeProviders {
 	}
 
 	private CapeProviders() {
+	}
+
+	/** Render thread. Left the server: its players' capes are not needed any more. */
+	public static void clear() {
+		CACHE.keySet().forEach(CapeTextures::release);
+		CACHE.clear();
 	}
 
 	/** The key a provider looks the local player up by: name for OptiFine, UUID otherwise. */
@@ -115,8 +131,8 @@ public final class CapeProviders {
 
 	/** The cape texture if already loaded; otherwise starts loading and returns null. Render thread. */
 	public static CapeTextures.Tex get(Provider p, String key) {
-		if (!validKey(p, key)) {
-			return null;
+		if (!Minecraft.getInstance().isSameThread() || !validKey(p, key)) {
+			return null; // the skin lookup this serves can be called from any thread by other mods; the cache cannot
 		}
 		String texKey = p.prefix + "/" + key.toLowerCase(Locale.ROOT);
 		Entry e = CACHE.computeIfAbsent(texKey, k -> new Entry());
@@ -127,12 +143,15 @@ public final class CapeProviders {
 			return null;
 		}
 		e.loading = true;
-		CompletableFuture.runAsync(() -> {
+		dev.skinset.core.Net.run(() -> {
 			try {
 				SLOTS.acquire();
 				try {
 					byte[] png = fetch(p, key);
 					Minecraft.getInstance().execute(() -> {
+						if (CACHE.get(texKey) != e) {
+							return; // forgotten while it was on its way
+						}
 						try {
 							e.tex = CapeTextures.register(texKey, png);
 						} catch (IOException ex) {

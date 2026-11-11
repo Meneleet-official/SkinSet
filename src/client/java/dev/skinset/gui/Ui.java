@@ -314,6 +314,22 @@ final class Ui {
 		return y;
 	}
 
+	/** A status: wrapped and centred, and when it does not fit it shows in full under the mouse ("..." says so where there is room). Returns the y below it. */
+	static int status(GuiGraphicsExtractor g, Font font, Component text, int cx, int y, int width, int color, int maxLines, int mouseX, int mouseY) {
+		if (font.split(text, width).size() <= maxLines) {
+			return wrapped(g, font, text, cx, y, width, color, maxLines);
+		}
+		int below = wrapped(g, font, text, cx, y, width, color, maxLines >= 3 ? maxLines - 1 : maxLines);
+		if (maxLines >= 3) {
+			centered(g, font, Component.literal("..."), cx, below, width, color);
+			below += 10;
+		}
+		if (mouseX >= cx - width / 2 && mouseX < cx + width / 2 && mouseY >= y && mouseY < below) {
+			g.setTooltipForNextFrame(font, font.split(text, 220), mouseX, mouseY);
+		}
+		return below;
+	}
+
 	static FlatButton button(Component label, Style style, Button.OnPress onPress) {
 		return new FlatButton(label, style, onPress);
 	}
