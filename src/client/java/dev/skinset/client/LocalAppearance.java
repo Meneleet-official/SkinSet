@@ -20,6 +20,8 @@ import java.io.ByteArrayInputStream;
 public final class LocalAppearance {
 	private static volatile SkinPreset skin;
 	private static volatile String cape;
+	/** The cape in {@link #cape} came with a look (not from the cape tab): the next look that keeps the cape drops it. */
+	private static volatile boolean capeFromLook;
 	private static Identifier skinId;
 	private static String skinKey;
 
@@ -32,12 +34,19 @@ public final class LocalAppearance {
 		skinKey = null;
 		if (p.cape != null) {
 			cape = p.cape;
+			capeFromLook = true;
+		} else if (capeFromLook) {
+			// "Keep the cape" keeps what the player chose, not the cape the look worn before this one brought along
+			// (an OptiFine cape would otherwise stay on every look after it).
+			cape = null;
+			capeFromLook = false;
 		}
 	}
 
 	/** Cape reference shown on the local player instead of the account cape; null = no override. */
 	public static void setCape(String ref) {
 		cape = ref;
+		capeFromLook = false; // chosen by the player: it stays across looks that keep the cape
 	}
 
 	public static String capeRef() {
@@ -48,6 +57,7 @@ public final class LocalAppearance {
 	public static void clear() {
 		skin = null;
 		cape = null;
+		capeFromLook = false;
 		skinKey = null;
 		if (skinId != null) {
 			Minecraft.getInstance().getTextureManager().release(skinId);
@@ -76,7 +86,7 @@ public final class LocalAppearance {
 		if (p == null) {
 			return null;
 		}
-		String key = p.id;
+		String key = p.id + "#" + p.revision(); // a look that followed its file to a new picture is loaded again
 		if (key.equals(skinKey) && skinId != null) {
 			return skinId;
 		}
@@ -162,8 +172,17 @@ public final class LocalAppearance {
 				if (c == null) {
 					return null;
 				}
-				CapeTextures.Tex cached = CapeTextures.get("local/" + c.id);
-				return cached != null ? cached : CapeTextures.register("local/" + c.id, CapeStore.get().read(c));
+				String key = "local/" + c.id;
+				CapeTextures.Tex cached = CapeTextures.get(key);
+				if (cached != null || CapeTextures.failed(key)) {
+					return cached;
+				}
+				try {
+					return CapeTextures.register(key, CapeStore.get().read(c));
+				} catch (Exception e) {
+					CapeTextures.markFailed(key); // an unreadable cape is not decoded again every frame
+					return null;
+				}
 			}
 			// OptiFine, LabyMod, Cosmetica, MinecraftCapes: "prefix:name-or-uuid".
 			dev.skinset.cape.CapeProviders.Provider provider = dev.skinset.cape.CapeProviders.Provider.ofRef(ref);

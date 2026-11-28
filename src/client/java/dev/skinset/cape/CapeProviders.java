@@ -74,7 +74,7 @@ public final class CapeProviders {
 	private static final String LABYMOD_PLACEHOLDER = "ff305f81-ff30-5f90-ff30-5f90ff305f90";
 	private static final HttpClient HTTP = HttpClient.newBuilder()
 			.connectTimeout(Duration.ofSeconds(6))
-			.followRedirects(HttpClient.Redirect.NORMAL)
+			.followRedirects(HttpClient.Redirect.NEVER)
 			.build();
 	private static final Semaphore SLOTS = new Semaphore(4);
 	/** Busy servers show hundreds of players; the capes not seen for longest make room. Render thread only. */
@@ -90,10 +90,40 @@ public final class CapeProviders {
 		}
 	};
 
+	/** When each key last had no cape. Kept apart from the cache, so that a capeless player pushed out of it is not fetched again and again. */
+	private static final Map<String, Long> MISSES = new java.util.concurrent.ConcurrentHashMap<>();
+
 	private static final class Entry {
 		volatile CapeTextures.Tex tex;
-		volatile long missedAt;
 		volatile boolean loading;
+	}
+
+	/** Hard cap on {@link #MISSES}: a server full of made-up players must not grow it without end. */
+	static final int MAX_MISSES = 4096;
+
+	private static void miss(String texKey) {
+		missInto(MISSES, texKey, System.currentTimeMillis(), MAX_MISSES);
+	}
+
+	static void missInto(Map<String, Long> misses, String texKey, long now, int max) {
+		if (misses.size() >= max) {
+			misses.values().removeIf(at -> now - at >= MISS_TTL_MS);
+			while (misses.size() >= max) { // still full: the oldest go
+				String oldest = null;
+				long oldestAt = Long.MAX_VALUE;
+				for (Map.Entry<String, Long> e : misses.entrySet()) {
+					if (e.getValue() < oldestAt) {
+						oldestAt = e.getValue();
+						oldest = e.getKey();
+					}
+				}
+				if (oldest == null) {
+					break;
+				}
+				misses.remove(oldest);
+			}
+		}
+		misses.put(texKey, now);
 	}
 
 	private CapeProviders() {
@@ -139,32 +169,42 @@ public final class CapeProviders {
 		if (e.tex != null) {
 			return e.tex;
 		}
-		if (e.loading || System.currentTimeMillis() - e.missedAt < MISS_TTL_MS) {
+		Long missed = MISSES.get(texKey);
+		if (e.loading || (missed != null && System.currentTimeMillis() - missed < MISS_TTL_MS)) {
 			return null;
 		}
 		e.loading = true;
 		dev.skinset.core.Net.run(() -> {
+			boolean handedOver = false;
 			try {
 				SLOTS.acquire();
 				try {
 					byte[] png = fetch(p, key);
 					Minecraft.getInstance().execute(() -> {
-						if (CACHE.get(texKey) != e) {
-							return; // forgotten while it was on its way
-						}
 						try {
-							e.tex = CapeTextures.register(texKey, png);
-						} catch (IOException ex) {
-							e.missedAt = System.currentTimeMillis();
+							if (CACHE.get(texKey) == e) { // else forgotten while it was on its way
+								e.tex = CapeTextures.register(texKey, png);
+								MISSES.remove(texKey);
+							}
+						} catch (Exception ex) {
+							miss(texKey);
+						} finally {
+							e.loading = false;
 						}
-						e.loading = false;
 					});
+					handedOver = true;
 				} finally {
 					SLOTS.release();
 				}
-			} catch (SkinException | InterruptedException | RuntimeException ex) {
-				e.missedAt = System.currentTimeMillis();
-				e.loading = false;
+			} catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				miss(texKey);
+			} catch (Exception ex) {
+				miss(texKey);
+			} finally {
+				if (!handedOver) {
+					e.loading = false;
+				}
 			}
 		});
 		return null;
@@ -172,29 +212,37 @@ public final class CapeProviders {
 
 	/** Blocking. Downloads the cape, keeps the first frame of animated ones and pads it to a 2:1 canvas. */
 	public static byte[] fetch(Provider p, String key) throws SkinException {
+		try {
+			return fetchUnguarded(p, key);
+		} catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException e) {
+			throw new SkinException("skinset.error.no_cape", e); // a service answered with something that is not what it promised
+		}
+	}
+
+	private static byte[] fetchUnguarded(Provider p, String key) throws SkinException {
 		if (!validKey(p, key)) {
 			throw new SkinException("skinset.error.no_player");
 		}
 		byte[] image = switch (p) {
-			case OPTIFINE -> image("http://s.optifine.net/capes/" + key + ".png");
+			case OPTIFINE -> image(p, "http://s.optifine.net/capes/" + key + ".png");
 			case LABYMOD -> {
-				byte[] data = image("https://dl.labymod.net/capes/" + key);
+				byte[] data = image(p, "https://dl.labymod.net/capes/" + key);
 				if (isLabyPlaceholder(data)) {
 					throw new SkinException("skinset.error.no_cape");
 				}
 				yield data;
 			}
 			case MINECRAFTCAPES -> {
-				JsonObject o = json("https://api.minecraftcapes.net/profile/" + key.replace("-", ""));
-				yield imageOrData(string(o, "cape_url"));
+				JsonObject o = json(p, "https://api.minecraftcapes.net/profile/" + key.replace("-", ""));
+				yield imageOrData(p, string(o, "cape_url"));
 			}
 			case COSMETICA -> {
-				JsonObject o = json("https://api.cosmetica.cc/users/" + key + "/cape");
+				JsonObject o = json(p, "https://api.cosmetica.cc/users/" + key + "/cape");
 				JsonElement cloak = o.get("cloak");
 				if (cloak == null || !cloak.isJsonObject()) {
 					throw new SkinException("skinset.error.no_cape");
 				}
-				yield imageOrData(string(cloak.getAsJsonObject(), "texture"));
+				yield imageOrData(p, string(cloak.getAsJsonObject(), "texture"));
 			}
 		};
 		return CapeImages.padToCapeCanvas(firstFrame(image));
@@ -203,7 +251,7 @@ public final class CapeProviders {
 	/** The third-party cape to draw on another player, or null to leave the skin alone. */
 	public static CapeTextures.Tex forPlayer(UUID id, String name, boolean hasMojangCape) {
 		Minecraft mc = Minecraft.getInstance();
-		if (hasMojangCape || id == null || (mc.getUser() != null && id.equals(mc.getUser().getProfileId()))) {
+		if (hasMojangCape || id == null || isLocalPlayer(mc, id, name)) {
 			return null; // a Mojang cape wins; the local player's cape is decided by LocalAppearance
 		}
 		Settings s = Settings.get();
@@ -217,6 +265,18 @@ public final class CapeProviders {
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * Is this the player at the keyboard? Not only by the account's id: an offline-mode server gives a signed-in player
+	 * another id, and then the service cape of their own name would be drawn over the cape they chose.
+	 */
+	private static boolean isLocalPlayer(Minecraft mc, UUID id, String name) {
+		var user = mc.getUser();
+		if (user != null && (id.equals(user.getProfileId()) || (name != null && name.equalsIgnoreCase(user.getName())))) {
+			return true;
+		}
+		return mc.player != null && id.equals(mc.player.getUUID());
 	}
 
 	public static boolean enabledForOthers(Settings s, Provider p) {
@@ -240,17 +300,25 @@ public final class CapeProviders {
 
 	private static String string(JsonObject o, String field) throws SkinException {
 		JsonElement e = o.get(field);
-		if (e == null || e.isJsonNull() || e.getAsString().isBlank()) {
-			throw new SkinException("skinset.error.no_cape");
+		try {
+			if (e == null || e.isJsonNull() || e.getAsString().isBlank()) {
+				throw new SkinException("skinset.error.no_cape");
+			}
+			return e.getAsString();
+		} catch (IllegalStateException | UnsupportedOperationException ex) {
+			throw new SkinException("skinset.error.no_cape", ex); // an array or object where text was expected
 		}
-		return e.getAsString();
 	}
 
 	/** Some services give the texture inline as a data URI or plain base64 instead of a link. */
-	private static byte[] imageOrData(String value) throws SkinException {
+	private static byte[] imageOrData(Provider p, String value) throws SkinException {
 		if (value.startsWith("data:")) {
 			int comma = value.indexOf(',');
-			return Base64.getDecoder().decode(value.substring(comma + 1));
+			try {
+				return Base64.getDecoder().decode(value.substring(comma + 1));
+			} catch (IllegalArgumentException e) {
+				throw new SkinException("skinset.error.no_cape", e);
+			}
 		}
 		if (!value.startsWith("http")) {
 			try {
@@ -259,11 +327,11 @@ public final class CapeProviders {
 				throw new SkinException("skinset.error.no_cape", e);
 			}
 		}
-		return image(value);
+		return image(p, value);
 	}
 
-	private static JsonObject json(String url) throws SkinException {
-		byte[] body = get(url, 64 * 1024);
+	private static JsonObject json(Provider p, String url) throws SkinException {
+		byte[] body = get(p, url, 64 * 1024);
 		try {
 			return JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
 		} catch (RuntimeException e) {
@@ -271,11 +339,43 @@ public final class CapeProviders {
 		}
 	}
 
-	private static byte[] image(String url) throws SkinException {
-		return get(url, CapeImages.MAX_BYTES * 8);
+	private static byte[] image(Provider p, String url) throws SkinException {
+		return get(p, url, CapeImages.MAX_BYTES * 8);
 	}
 
-	private static byte[] get(String url, int limit) throws SkinException {
+	/**
+	 * May this provider's lookup go to this address? Only the provider's own hosts (and their subdomains), over https;
+	 * s.optifine.net is the one that answers plain http only. Nothing a service's answer points to can lead elsewhere.
+	 */
+	public static boolean allowedUrl(Provider p, String url) {
+		URI uri;
+		try {
+			uri = URI.create(url);
+		} catch (IllegalArgumentException e) {
+			return false;
+		}
+		String scheme = uri.getScheme();
+		String host = uri.getHost();
+		if (scheme == null || host == null || uri.getUserInfo() != null) {
+			return false;
+		}
+		host = host.toLowerCase(Locale.ROOT);
+		boolean https = scheme.equalsIgnoreCase("https");
+		if (!https && !(p == Provider.OPTIFINE && scheme.equalsIgnoreCase("http"))) {
+			return false;
+		}
+		return switch (p) {
+			case OPTIFINE -> host.equals("s.optifine.net");
+			case LABYMOD -> host.equals("dl.labymod.net");
+			case COSMETICA -> host.equals("cosmetica.cc") || host.endsWith(".cosmetica.cc");
+			case MINECRAFTCAPES -> host.equals("minecraftcapes.net") || host.endsWith(".minecraftcapes.net");
+		};
+	}
+
+	private static byte[] get(Provider p, String url, int limit) throws SkinException {
+		if (!allowedUrl(p, url)) {
+			throw new SkinException("skinset.error.no_cape"); // a miss: the address is not one of the provider's
+		}
 		try {
 			HttpResponse<InputStream> r = HTTP.send(HttpRequest.newBuilder(URI.create(url))
 							.timeout(Duration.ofSeconds(10)).header("User-Agent", "SkinSet").GET().build(),

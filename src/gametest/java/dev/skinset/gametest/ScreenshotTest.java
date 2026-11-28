@@ -105,6 +105,13 @@ public class ScreenshotTest implements FabricClientGameTest {
 			}
 			checkRetryDelays();
 		});
+		// Only one part of the test, for a change that touches one screen: SKINSET_GAMETEST_ONLY=appearance (also sizes, stage,
+		// cape, feedback, search, editor, sections, import, wheel, sharing, a11y; the environment of the gradle run reaches the game).
+		String only = System.getenv("SKINSET_GAMETEST_ONLY");
+		if (only != null && !only.isBlank()) {
+			runOnly(context, only.trim());
+			return;
+		}
 		// The first opening asks about other players' capes, and nothing is looked up before the answer.
 		context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
 		context.waitTicks(5);
@@ -201,20 +208,18 @@ public class ScreenshotTest implements FabricClientGameTest {
 				throw new AssertionError("Crafty question answer was not kept");
 			}
 		});
-		// The longest status on a narrow stage: cut off with "...", and the whole of it under the mouse.
+		// The longest message on a narrow stage: a plate cut off with "...", and the whole of it under the mouse.
 		context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
 		context.waitTicks(10);
+		context.runOnClient(mc -> call(mc.gui.screen(), "notice", new Class<?>[] { net.minecraft.network.chat.Component.class },
+				net.minecraft.network.chat.Component.translatable("skinset.status.local_only", net.minecraft.network.chat.Component.translatable("skinset.error.auth"))));
+		context.waitTicks(10);
 		double[] statusAt = context.computeOnClient(mc -> {
-			try {
-				var f = SkinSetScreen.class.getDeclaredField("statusText");
-				f.setAccessible(true);
-				f.set(mc.gui.screen(), net.minecraft.network.chat.Component.translatable("skinset.status.local_only",
-						net.minecraft.network.chat.Component.translatable("skinset.error.auth")));
-			} catch (ReflectiveOperationException e) {
-				throw new RuntimeException(e);
-			}
 			double k = mc.getWindow().getGuiScale();
-			return new double[] { 60 * k, ((Integer) field(mc.gui.screen(), "statusTop") + 12) * k };
+			var bounds = (java.util.List<int[]>) call(field(mc.gui.screen(), "toasts"), "bounds", new Class<?>[0]);
+			expect(!bounds.isEmpty(), "the long message is on a plate");
+			int[] r = bounds.get(0);
+			return new double[] { (r[0] + r[2]) / 2.0 * k, (r[1] + r[3]) / 2.0 * k };
 		});
 		context.getInput().setCursorPos(statusAt[0], statusAt[1]);
 		context.waitTicks(3);
@@ -531,6 +536,8 @@ public class ScreenshotTest implements FabricClientGameTest {
 			context.setScreen(() -> null);
 			context.waitTicks(10);
 		}
+		conveniences(context);
+		watching(context);
 		library(context);
 		sharedLooks(context);
 		otherLanguages(context);
@@ -820,7 +827,7 @@ public class ScreenshotTest implements FabricClientGameTest {
 			throw new AssertionError("The Options button should move with the layout: " + java.util.Arrays.toString(before) + " -> "
 					+ java.util.Arrays.toString(after) + " -> " + java.util.Arrays.toString(back));
 		}
-		int[][] cases = { { 640, 360, 1 }, { 854, 480, 2 }, { 1280, 720, 3 }, { 1920, 1080, 2 }, { 1920, 1080, 4 }, { 2560, 1440, 3 } };
+		int[][] cases = { { 640, 360, 1 }, { 640, 360, 2 }, { 854, 480, 2 }, { 1280, 720, 3 }, { 1920, 1080, 2 }, { 1920, 1080, 4 }, { 2560, 1440, 3 } };
 		for (int[] c : cases) {
 			context.runOnClient(mc -> mc.options.guiScale().set(c[2]));
 			context.getInput().resizeWindow(c[0], c[1]);
@@ -835,6 +842,190 @@ public class ScreenshotTest implements FabricClientGameTest {
 		context.runOnClient(mc -> mc.options.guiScale().set(0)); // back to automatic
 		context.getInput().resizeWindow(854, 480);
 		context.waitTicks(10);
+	}
+
+	/** Server notices without a world: the right text per server ability, no reconnecting, unknown frames ignored. */
+	private static void sharing(ClientGameTestContext context) {
+		context.setScreen(TitleScreen::new);
+		context.waitTicks(5);
+		context.runOnClient(mc -> {
+			Object connection = mc.getConnection();
+			var old = (dev.skinset.client.LookSharing.Channel) staticField(dev.skinset.client.LookSharing.class, "channel");
+			boolean[] canSend = { false };
+			java.util.List<byte[]> sent = new java.util.ArrayList<>();
+			dev.skinset.client.LookSharing.install(new dev.skinset.client.LookSharing.Channel() {
+				@Override
+				public boolean canSend() {
+					return canSend[0];
+				}
+
+				@Override
+				public void send(byte[] frame) {
+					sent.add(frame);
+				}
+			});
+			try {
+				dev.skinset.client.LookSharing.onJoin();
+				java.util.function.Function<String, String> text = k -> net.minecraft.client.resources.language.I18n.get(k);
+				java.util.function.Supplier<String> detail = () -> dev.skinset.client.SyncNotice.appliedDetail(net.minecraft.network.chat.Component.literal("status")).getString();
+				// 1. No channel: the honest "after you rejoin" text, nothing sent.
+				dev.skinset.client.SyncNotice.applied();
+				expect(detail.get().equals(text.apply("skinset.sync.no_server")), "no channel says the rejoin text: " + detail.get());
+				expect(sent.isEmpty(), "nothing is sent without a channel");
+				// 2. CAPS (relay, refresh) then applied: "waiting", and the server hears APPLIED.
+				canSend[0] = true;
+				dev.skinset.client.RemoteLooks.receive(dev.skinset.protocol.Frames.caps(true, true));
+				var caps = dev.skinset.client.LookSharing.serverCaps();
+				expect(caps != null && caps.relay() && caps.refresh(), "CAPS were taken: " + caps);
+				dev.skinset.client.SyncNotice.applied();
+				expect(detail.get().equals(text.apply("skinset.sync.waiting")), "refresh capable server says waiting: " + detail.get());
+				expect(sent.size() == 1, "the server is told once: " + sent.size());
+				// 3. REFRESH outcomes: each has its own text.
+				dev.skinset.client.RemoteLooks.receive(dev.skinset.protocol.Frames.refresh(dev.skinset.protocol.Frames.Outcome.SHOWN));
+				java.util.Set<String> seen = new java.util.HashSet<>();
+				for (var outcome : dev.skinset.protocol.Frames.Outcome.values()) {
+					try {
+						var pick = dev.skinset.client.SyncNotice.class.getDeclaredMethod("pick", dev.skinset.protocol.Frames.Outcome.class);
+						pick.setAccessible(true);
+						seen.add((String) pick.invoke(null, outcome));
+					} catch (ReflectiveOperationException e) {
+						throw new RuntimeException(e);
+					}
+				}
+				java.util.Set<String> want = java.util.Set.of("skinset.sync.shown", "skinset.sync.gave_up", "skinset.sync.not_possible", "skinset.sync.relay_only");
+				expect(seen.equals(want), "outcome texts: " + seen);
+				// 4. A frame of an unknown type changes nothing.
+				var before = dev.skinset.client.LookSharing.serverCaps();
+				dev.skinset.client.RemoteLooks.receive(new byte[] { 1, 99 });
+				expect(before == dev.skinset.client.LookSharing.serverCaps(), "an unknown frame leaves the CAPS alone");
+				expect(dev.skinset.client.RemoteLooks.get(java.util.UUID.randomUUID()) == null, "and shows no look");
+				// 5. No reconnecting: the same connection, still the title screen.
+				expect(mc.getConnection() == connection, "the connection is the same one");
+				expect(mc.gui.screen() instanceof TitleScreen, "no connect or loading screen opened: " + mc.gui.screen());
+			} finally {
+				dev.skinset.client.LookSharing.install(old);
+				dev.skinset.client.LookSharing.onJoin();
+			}
+		});
+		context.waitTicks(20);
+		context.takeScreenshot("only_sharing_toast");
+	}
+
+	/** Keyboard use of the pop-up lists and the settings rows: arrows, Home/End, Enter, Esc, and what is read aloud. */
+	private static void a11y(ClientGameTestContext context) {
+		java.util.function.IntFunction<net.minecraft.client.input.KeyEvent> key = code -> new net.minecraft.client.input.KeyEvent(code, 0, 0);
+		context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
+		context.waitTicks(15);
+		// The context menu: three Downs reach the third of four rows, which is read as "3 of 4"; Esc closes it.
+		context.runOnClient(mc -> call(mc.gui.screen(), "openFolderMenu", new Class<?>[] { String.class, int.class, int.class }, "A11y/Folder", 260, 150));
+		context.waitTicks(3);
+		for (int i = 0; i < 3; i++) {
+			context.runOnClient(mc -> mc.gui.screen().keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_DOWN)));
+		}
+		context.runOnClient(mc -> {
+			Object menu = field(mc.gui.screen(), "menu");
+			expect((int) call(menu, "selected", new Class<?>[0]) == 2, "three Downs reach the third row");
+			String said = ((net.minecraft.network.chat.Component) call(menu, "narrate", new Class<?>[0])).getString();
+			expect(said.contains("3") && said.contains("4"), "the row is read with its place: " + said);
+		});
+		context.takeScreenshot("only_a11y_menu");
+		context.runOnClient(mc -> {
+			mc.gui.screen().keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE));
+			expect(!(boolean) call(field(mc.gui.screen(), "menu"), "isOpen", new Class<?>[0]), "Esc closes the menu");
+			expect(mc.gui.screen() instanceof SkinSetScreen, "and only the menu");
+		});
+		// The drop-down list: Down, Down, Enter picks the second row; Esc picks nothing.
+		context.runOnClient(mc -> {
+			try {
+				Class<?> listClass = Class.forName("dev.skinset.gui.PickList");
+				Class<?> rowClass = Class.forName("dev.skinset.gui.PickList$Row");
+				var ctor = listClass.getDeclaredConstructor();
+				ctor.setAccessible(true);
+				Object list = ctor.newInstance();
+				var rowCtor = rowClass.getDeclaredConstructor(String.class, String.class, boolean.class);
+				rowCtor.setAccessible(true);
+				java.util.List<Object> rows = java.util.List.of(rowCtor.newInstance("a", "Alpha", false), rowCtor.newInstance("b", "Beta", false), rowCtor.newInstance("c", "Gamma", false));
+				java.util.List<String> picked = new java.util.ArrayList<>();
+				java.lang.reflect.Method open = null;
+				for (var m : listClass.getDeclaredMethods()) {
+					if (m.getName().equals("open")) {
+						open = m;
+					}
+				}
+				open.setAccessible(true);
+				var keyPressed = listClass.getDeclaredMethod("keyPressed", net.minecraft.client.input.KeyEvent.class);
+				keyPressed.setAccessible(true);
+				for (int round = 0; round < 2; round++) {
+					open.invoke(list, mc.gui.screen(), 100, 60, 100, 20, rows, false, (java.util.function.Predicate<String>) v -> false,
+							(java.util.function.Consumer<String>) picked::add, (java.util.function.Consumer<String>) v -> { },
+							(java.util.function.Consumer<String>) v -> { }, net.minecraft.network.chat.Component.literal("New"), (Runnable) () -> { });
+					if (round == 0) {
+						keyPressed.invoke(list, key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_DOWN));
+						keyPressed.invoke(list, key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_DOWN));
+						String said = ((net.minecraft.network.chat.Component) call(list, "narrate", new Class<?>[0])).getString();
+						expect(said.contains("Beta") && said.contains("2") && said.contains("4"), "the list reads the row and its place: " + said);
+						keyPressed.invoke(list, key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_RETURN));
+						expect(picked.equals(java.util.List.of("b")), "Enter picks the row the keys are on: " + picked);
+						expect(!(boolean) call(list, "isOpen", new Class<?>[0]), "and closes a single-choice list");
+					} else {
+						keyPressed.invoke(list, key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE));
+						expect(!(boolean) call(list, "isOpen", new Class<?>[0]), "Esc closes the list");
+						expect(picked.size() == 1, "and picks nothing");
+					}
+				}
+			} catch (ReflectiveOperationException e) {
+				throw new RuntimeException(e);
+			}
+		});
+		// The slider and the option row of the settings.
+		context.runOnClient(mc -> {
+			try {
+				int[] value = { 3 };
+				Class<?> sliderClass = Class.forName("dev.skinset.gui.Ui$Slider");
+				var ctor = sliderClass.getDeclaredConstructors()[0];
+				ctor.setAccessible(true);
+				var slider = (net.minecraft.client.gui.components.AbstractWidget) ctor.newInstance(200, net.minecraft.network.chat.Component.literal("Size"), 1, 5,
+						(java.util.function.IntSupplier) () -> value[0], (java.util.function.IntConsumer) v -> value[0] = v,
+						(java.util.function.IntFunction<net.minecraft.network.chat.Component>) v -> net.minecraft.network.chat.Component.literal("" + v), false);
+				slider.keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_RIGHT));
+				expect(value[0] == 4, "Right adds one step: " + value[0]);
+				slider.keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_LEFT));
+				slider.keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_LEFT));
+				expect(value[0] == 2, "Left takes one step: " + value[0]);
+				slider.keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_END));
+				expect(value[0] == 5, "End goes to the top: " + value[0]);
+				expect(slider.keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_RIGHT)) && value[0] == 5, "Right at the top stays there");
+				slider.keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_HOME));
+				expect(value[0] == 1, "Home goes to the bottom: " + value[0]);
+				expect(!slider.keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_A)), "other keys are left alone");
+				int[] clicks = { 0 };
+				Class<?> rowClass = Class.forName("dev.skinset.gui.Ui$OptionRow");
+				var rowCtor = rowClass.getDeclaredConstructors()[0];
+				rowCtor.setAccessible(true);
+				var row = (net.minecraft.client.gui.components.AbstractWidget) rowCtor.newInstance(200, net.minecraft.network.chat.Component.literal("Option"),
+						(java.util.function.Supplier<net.minecraft.network.chat.Component>) () -> net.minecraft.network.chat.Component.literal("On"),
+						(java.util.function.Supplier<Boolean>) () -> true, (Runnable) () -> clicks[0]++, false);
+				row.keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_RETURN));
+				row.keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_SPACE));
+				expect(clicks[0] == 2, "Enter and Space act like a click: " + clicks[0]);
+				expect(!row.keyPressed(key.apply(com.mojang.blaze3d.platform.InputConstants.KEY_A)) && clicks[0] == 2, "other keys do nothing");
+			} catch (ReflectiveOperationException e) {
+				throw new RuntimeException(e);
+			}
+		});
+		context.setScreen(() -> new dev.skinset.gui.SettingsScreen(new TitleScreen()));
+		context.waitTicks(15);
+		context.takeScreenshot("only_a11y_settings");
+	}
+
+	private static Object staticField(Class<?> type, String name) {
+		try {
+			var f = type.getDeclaredField(name);
+			f.setAccessible(true);
+			return f.get(null);
+		} catch (ReflectiveOperationException e) {
+			throw new RuntimeException(e);
+		}
 	}
 
 	private static Object field(Object target, String name) {
@@ -853,6 +1044,22 @@ public class ScreenshotTest implements FabricClientGameTest {
 		} catch (ReflectiveOperationException e) {
 			throw new RuntimeException(e);
 		}
+	}
+
+	/** Like {@link #call}, for a method that a superclass declares (the grid's layout lives in CardGrid). */
+	private static Object callUp(Object target, String name, Class<?>[] types, Object... args) {
+		for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
+			try {
+				var m = c.getDeclaredMethod(name, types);
+				m.setAccessible(true);
+				return m.invoke(target, args);
+			} catch (NoSuchMethodException e) {
+				// try the superclass
+			} catch (ReflectiveOperationException e) {
+				throw new RuntimeException(e);
+			}
+		}
+		throw new RuntimeException("no method " + name);
 	}
 
 	private static Object call(Object target, String name, Class<?>[] types, Object... args) {
@@ -1037,7 +1244,16 @@ public class ScreenshotTest implements FabricClientGameTest {
 		context.waitTicks(15);
 		context.takeScreenshot("capes_flat");
 		// Settings: the new rows, then scrolled; the scroll must glide, not jump.
-		context.runOnClient(mc -> Settings.get().craftyKey = "crafty_this_must_not_be_readable");
+		context.runOnClient(mc -> {
+			dev.skinset.core.Secrets.setCraftyKey("crafty_this_must_not_be_readable");
+			Settings.get().save();
+			try {
+				String saved = java.nio.file.Files.readString(dev.skinset.core.Platform.configDir().resolve("skinset").resolve("settings.json"));
+				expect(!saved.contains("crafty_this_must_not_be_readable") && !saved.contains("craftyKey"), "the Crafty key is not written into settings.json");
+			} catch (java.io.IOException e) {
+				throw new RuntimeException(e);
+			}
+		});
 		context.setScreen(() -> new dev.skinset.gui.SettingsScreen(new TitleScreen()));
 		context.waitTicks(15);
 		context.takeScreenshot("settings_top");
@@ -1053,22 +1269,19 @@ public class ScreenshotTest implements FabricClientGameTest {
 		context.runOnClient(mc -> mc.gui.screen().mouseScrolled(300, 150, 0, -30));
 		context.waitTicks(40);
 		context.takeScreenshot("settings_bottom");
-		context.runOnClient(mc -> Settings.get().craftyKey = "");
-		// Fixed row sizes on the looks grid.
-		for (int n : new int[] { 2, 8 }) {
-			context.runOnClient(mc -> Settings.get().skinColumns = n);
+		context.runOnClient(mc -> dev.skinset.core.Secrets.setCraftyKey(""));
+		// The card sizes on the looks grid (the cards fill the row at each of them).
+		for (int n : new int[] { 1, 4 }) {
+			context.runOnClient(mc -> Settings.get().cardSize = n);
 			context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
 			context.waitTicks(15);
-			context.takeScreenshot("skins_cols_" + n);
+			context.takeScreenshot("skins_size_" + n);
 		}
-		context.runOnClient(mc -> {
-			Settings.get().skinColumns = 0;
-			Settings.get().capeColumns = 3;
-		});
+		context.runOnClient(mc -> Settings.get().cardSize = 3);
 		context.setScreen(() -> new CapesScreen(new TitleScreen()));
 		context.waitTicks(15);
-		context.takeScreenshot("capes_cols_3");
-		context.runOnClient(mc -> Settings.get().capeColumns = 0);
+		context.takeScreenshot("capes_size_3");
+		context.runOnClient(mc -> Settings.get().cardSize = 0);
 		nestedFolders(context);
 	}
 
@@ -1174,11 +1387,11 @@ public class ScreenshotTest implements FabricClientGameTest {
 			store.deleteFolder("T3/T2");
 			store.deleteFolder("T3");
 		});
-		context.runOnClient(mc -> Settings.get().skinColumns = 16);
+		context.runOnClient(mc -> Settings.get().cardSize = 1);
 		context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
 		context.waitTicks(15);
-		context.takeScreenshot("skins_cols_16");
-		context.runOnClient(mc -> Settings.get().skinColumns = 0);
+		context.takeScreenshot("skins_size_small_folders");
+		context.runOnClient(mc -> Settings.get().cardSize = 0);
 	}
 
 	/** How far the settings list is scrolled, read from the screen's SmoothScroll helper. */
@@ -1343,10 +1556,10 @@ public class ScreenshotTest implements FabricClientGameTest {
 				throw new AssertionError("A page without a list must be reported: " + hollow.complete() + " " + hollow.skins().size());
 			}
 			// A personal key goes to Crafty only, never to another address.
-			String savedKey = dev.skinset.core.Settings.get().craftyKey;
-			dev.skinset.core.Settings.get().craftyKey = "crafty_test.key";
+			String savedKey = dev.skinset.core.Secrets.craftyKey();
+			dev.skinset.core.Secrets.setCraftyKey("crafty_test.key");
 			dev.skinset.core.CraftyApi.fetch(base, "few", (d, e) -> { });
-			dev.skinset.core.Settings.get().craftyKey = savedKey;
+			dev.skinset.core.Secrets.setCraftyKey(savedKey);
 			if (hits.containsKey("authorization")) {
 				throw new AssertionError("The Crafty key was sent to another address");
 			}
@@ -1429,7 +1642,7 @@ public class ScreenshotTest implements FabricClientGameTest {
 
 		// Phase 2: click the second card (Alex), Down one row, Enter applies it.
 		openAndClick(context, 1);
-		int cols = context.computeOnClient(mc -> columns(mc.getWindow().getGuiScaledWidth()));
+		int cols = context.computeOnClient(mc -> (int) field(field(mc.gui.screen(), "grid"), "cols")); // what the grid laid out
 		context.getInput().pressKey(down);
 		context.getInput().pressKey(enter);
 		context.waitTicks(5);
@@ -1457,23 +1670,15 @@ public class ScreenshotTest implements FabricClientGameTest {
 		}
 	}
 
-	/** Same arithmetic as the screen: stage width, panel padding, card width. */
-	private static int columns(int guiWidth) {
-		int stage = Math.max(140, Math.min(230, guiWidth * 32 / 100));
-		int gridW = guiWidth - stage - 16;
-		int minW = 16 * 2 + 20; // scale 2 at this window size
-		return Math.max(1, (gridW - 8 + 6) / (minW + 6));
-	}
-
 	private static void openAndClick(ClientGameTestContext context, int card) {
 		context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
 		context.waitTicks(10);
+		// The middle of the card, as the grid itself laid it out (no arithmetic of the layout is repeated here).
 		double[] pos = context.computeOnClient(mc -> {
-			int guiW = mc.getWindow().getGuiScaledWidth();
-			int stage = Math.max(140, Math.min(230, guiW * 32 / 100));
+			Object grid = field(mc.gui.screen(), "grid");
 			double scale = mc.getWindow().getGuiScale();
-			int x = stage + 8 + 20 + card * (16 * 2 + 20 + 6);
-			int y = 26 + 8 + 24 + 20;
+			int x = (int) callUp(grid, "cellLeft", new Class<?>[] { int.class }, card) + (int) callUp(grid, "cardW", new Class<?>[0]) / 2;
+			int y = (int) callUp(grid, "cellTop", new Class<?>[] { int.class }, card) + (int) callUp(grid, "cardH", new Class<?>[0]) / 2;
 			return new double[] { x * scale, y * scale };
 		});
 		context.getInput().setCursorPos(pos[0], pos[1]);
@@ -1553,6 +1758,786 @@ public class ScreenshotTest implements FabricClientGameTest {
 		expect(delay.applyAsLong(9, 0) == 480_000, "backoff has a ceiling");
 		expect(delay.applyAsLong(1, 120_000) == 120_000, "Retry-After is honoured");
 		expect(delay.applyAsLong(1, 86_400_000) == 3_600_000, "Retry-After is capped");
+	}
+
+	/** Favourites and the short views of the library, the controls page, the quick switch with "previous", the diagnostics. */
+	@SuppressWarnings({ "unchecked", "rawtypes" })
+	private static void conveniences(ClientGameTestContext context) {
+		// F stars the selected look; the favourites view then shows the starred looks and nothing else.
+		openAndClick(context, 0);
+		context.getInput().pressKey(com.mojang.blaze3d.platform.InputConstants.KEY_F);
+		context.waitTicks(2);
+		context.runOnClient(mc -> {
+			try {
+				dev.skinset.core.SkinPreset chosen = (dev.skinset.core.SkinPreset) field(mc.gui.screen(), "selected");
+				expect(chosen != null && chosen.favorite, "F stars the selected look");
+				Class view = Class.forName("dev.skinset.gui.SkinGrid$View");
+				call(mc.gui.screen(), "setView", new Class<?>[] { view }, Enum.valueOf(view, "FAVORITES"));
+				int shown = (int) call(field(mc.gui.screen(), "grid"), "visibleCount", new Class<?>[0]);
+				int stars = dev.skinset.core.LookLists.favorites(PresetStore.get().all()).size();
+				expect(stars >= 1 && shown == stars, "the favourites view shows the " + stars + " starred looks, got " + shown);
+			} catch (ClassNotFoundException e) {
+				throw new RuntimeException(e);
+			}
+		});
+		context.waitTicks(10);
+		context.takeScreenshot("favorites_view");
+		// The same key takes the star away, and the view says what it is for.
+		context.getInput().pressKey(com.mojang.blaze3d.platform.InputConstants.KEY_F);
+		context.waitTicks(5);
+		context.runOnClient(mc -> expect(!((dev.skinset.core.SkinPreset) field(mc.gui.screen(), "selected")).favorite, "F again unstars"));
+		context.takeScreenshot("favorites_empty");
+		context.getInput().pressKey(com.mojang.blaze3d.platform.InputConstants.KEY_F);
+		context.waitTicks(2);
+
+		// F1: the page with every click and key.
+		context.getInput().pressKey(com.mojang.blaze3d.platform.InputConstants.KEY_F1);
+		context.waitTicks(10);
+		context.runOnClient(mc -> expect(mc.gui.screen().getClass().getSimpleName().equals("HelpScreen"), "F1 opens the controls page, got " + mc.gui.screen()));
+		context.takeScreenshot("help");
+
+		// The quick-switch wheel: a number key wears the look in that place, and Z goes back to the one worn before.
+		context.runOnClient(mc -> Settings.get().wheel = null); // not edited: the places fill themselves, favourites first
+		context.runOnClient(mc -> {
+			if (dev.skinset.client.AppearanceService.worn() == null) {
+				dev.skinset.client.AppearanceService.apply(PresetStore.get().all().get(0));
+			}
+		});
+		String before = context.computeOnClient(mc -> dev.skinset.client.AppearanceService.worn().name);
+		context.setScreen(() -> new dev.skinset.gui.QuickSwitchScreen(false));
+		context.waitTicks(20);
+		context.takeScreenshot("quick_switch");
+		String[] offered = context.computeOnClient(mc -> dev.skinset.core.Wheel.slots(Settings.get(), PresetStore.get().all())
+				.stream().map(p -> p == null ? null : p.name).toArray(String[]::new));
+		expect(offered.length == 8 && offered[0] != null && offered[1] != null
+				&& context.computeOnClient(mc -> PresetStore.get().all().stream().filter(p -> p.name.equals(offered[0])).findFirst().get().favorite),
+				"the favourite comes first on the wheel");
+		expect(context.computeOnClient(mc -> Settings.get().wheel == null), "an unedited wheel saves nothing");
+		int pick = offered[0].equals(before) ? 1 : 0;
+		context.getInput().pressKey(com.mojang.blaze3d.platform.InputConstants.KEY_1 + pick);
+		context.waitTicks(3);
+		context.runOnClient(mc -> {
+			expect(!(mc.gui.screen() instanceof dev.skinset.gui.QuickSwitchScreen), "wearing closes the wheel");
+			expect(offered[pick].equals(LocalAppearance.skin().name), "the number key wears " + offered[pick] + ", wearing " + LocalAppearance.skin().name);
+			var previous = dev.skinset.client.AppearanceService.previous();
+			expect(previous != null && previous.name.equals(before), "the look worn before is remembered: " + before);
+			expect(dev.skinset.core.LookLists.recent(PresetStore.get().all(), 1).get(0).name.equals(offered[pick]), "the worn look is the most recent");
+		});
+		context.setScreen(() -> new dev.skinset.gui.QuickSwitchScreen(false));
+		context.waitTicks(5);
+		context.getInput().pressKey(com.mojang.blaze3d.platform.InputConstants.KEY_Z);
+		context.waitTicks(3);
+		context.runOnClient(mc -> expect(before.equals(LocalAppearance.skin().name), "Z goes back to " + before + ", wearing " + LocalAppearance.skin().name));
+
+		// What was worn lately, the latest first.
+		context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
+		context.waitTicks(10);
+		context.runOnClient(mc -> {
+			try {
+				Class view = Class.forName("dev.skinset.gui.SkinGrid$View");
+				call(mc.gui.screen(), "setView", new Class<?>[] { view }, Enum.valueOf(view, "RECENT"));
+			} catch (ClassNotFoundException e) {
+				throw new RuntimeException(e);
+			}
+		});
+		context.waitTicks(10);
+		context.takeScreenshot("recent_view");
+
+		// What was worn is kept with the account and comes back after the library is read again.
+		context.runOnClient(mc -> {
+			String latest = dev.skinset.core.LookLists.recent(PresetStore.get().all(), 1).get(0).name;
+			PresetStore.get().reload();
+			var recent = dev.skinset.core.LookLists.recent(PresetStore.get().all(), 9);
+			expect(recent.size() >= 2 && recent.get(0).name.equals(latest), "recent looks survive a reload: " + recent.size());
+		});
+		// The diagnostics name no one: no nickname, no UUID, no token. A look is often named after a player, and the
+		// status of the sync has the look's name in it, so the worn look is given the player's name for this check.
+		context.runOnClient(mc -> {
+			var worn = dev.skinset.client.AppearanceService.worn();
+			String realName = worn.name;
+			worn.name = mc.getUser().getName();
+			dev.skinset.client.AppearanceService.apply(worn);
+			expect(dev.skinset.client.AppearanceService.status().getString().contains(worn.name), "the status names the look");
+			String report = dev.skinset.client.Diagnostics.report();
+			worn.name = realName;
+			dev.skinset.client.AppearanceService.apply(worn);
+			expect(report.contains("SkinSet: ") && report.contains("Minecraft: "), "diagnostics list the versions: " + report);
+			expect(!report.contains(mc.getUser().getName()) && !report.contains(mc.getUser().getProfileId().toString()), "diagnostics name the player");
+			String token = mc.getUser().getAccessToken();
+			expect(token == null || token.length() < 8 || !report.contains(token), "diagnostics carry the token");
+		});
+		// The same screens in a big window: they must fill it, not huddle in a corner. A marked card and a starred one
+		// show the tick box and the star under it.
+		context.getInput().resizeWindow(1920, 1080);
+		context.waitTicks(10);
+		context.runOnClient(mc -> {
+			PresetStore.get().setFavorite(java.util.List.of(PresetStore.get().all().get(1)), true);
+			dev.skinset.core.Settings.get().cardSize = 0;
+		});
+		context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
+		context.waitTicks(10);
+		context.runOnClient(mc -> ((java.util.Set<dev.skinset.core.SkinPreset>) field(mc.gui.screen(), "marked")).add(PresetStore.get().all().get(2)));
+		context.waitTicks(10);
+		context.takeScreenshot("big_marks_and_stars");
+		// The setting an earlier version had ("2 per row") becomes the biggest cards: they must fill the row.
+		context.runOnClient(mc -> Settings.get().cardSize = dev.skinset.core.CardSizes.fromColumns(2));
+		context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
+		context.waitTicks(10);
+		context.takeScreenshot("big_cards_from_two_per_row");
+		context.runOnClient(mc -> Settings.get().cardSize = 0);
+		context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
+		context.waitTicks(10);
+		context.getInput().pressKey(com.mojang.blaze3d.platform.InputConstants.KEY_F1);
+		context.waitTicks(10);
+		context.takeScreenshot("big_help");
+		shot(context, "big_quick_switch", () -> new dev.skinset.gui.QuickSwitchScreen(false));
+		shot(context, "big_appearance", () -> new AppearanceScreen(new TitleScreen()));
+		shot(context, "big_settings", () -> new dev.skinset.gui.SettingsScreen(new TitleScreen()));
+		shot(context, "big_capes", () -> new CapesScreen(new TitleScreen()));
+		context.getInput().resizeWindow(854, 480);
+		context.waitTicks(10);
+		// Letting go of the key after pointing at a look wears it; a tap that pointed at nothing wears nothing.
+		context.setScreen(() -> new dev.skinset.gui.QuickSwitchScreen(false));
+		context.waitTicks(10);
+		String wornBefore = context.computeOnClient(mc -> LocalAppearance.skin() == null ? "none" : LocalAppearance.skin().name);
+		context.runOnClient(mc -> {
+			var release = new net.minecraft.client.input.KeyEvent(com.mojang.blaze3d.platform.InputConstants.KEY_J, 0, 0);
+				try {
+					// No key is really down in the test: make this wheel a held one that is just being let go of.
+					var heldField = mc.gui.screen().getClass().getDeclaredField("held");
+					heldField.setAccessible(true);
+					var held = mc.gui.screen().getClass().getDeclaredField("keyReleased");
+					held.setAccessible(true);
+					// Nothing aimed at: letting go changes nothing and the wheel closes (it is open only while held).
+					heldField.setBoolean(mc.gui.screen(), true);
+					held.setBoolean(mc.gui.screen(), false);
+					mc.gui.screen().keyReleased(release);
+					expect(!(mc.gui.screen() instanceof dev.skinset.gui.QuickSwitchScreen) && wornBefore.equals(LocalAppearance.skin().name), "a release that aimed at nothing wears nothing and closes the wheel");
+					// The mouse lying on a tile and nudged by a pixel or two is not aiming either.
+					mc.setScreenAndShow(new dev.skinset.gui.QuickSwitchScreen(false));
+					heldField = mc.gui.screen().getClass().getDeclaredField("held");
+					heldField.setAccessible(true);
+					held = mc.gui.screen().getClass().getDeclaredField("keyReleased");
+					held.setAccessible(true);
+					int cx = (int) call(mc.gui.screen(), "tileX", new Class<?>[] { int.class }, 2) + (int) field(mc.gui.screen(), "tile") / 2;
+					int cy = (int) call(mc.gui.screen(), "tileY", new Class<?>[] { int.class }, 2) + (int) field(mc.gui.screen(), "tile") / 2;
+					mc.gui.screen().mouseMoved(cx, cy);
+					mc.gui.screen().mouseMoved(cx + 2, cy + 1);
+					heldField.setBoolean(mc.gui.screen(), true);
+					held.setBoolean(mc.gui.screen(), false);
+					mc.gui.screen().keyReleased(release);
+					expect(!(mc.gui.screen() instanceof dev.skinset.gui.QuickSwitchScreen) && wornBefore.equals(LocalAppearance.skin().name), "a nudge of the mouse is not a choice");
+					mc.setScreenAndShow(new dev.skinset.gui.QuickSwitchScreen(false));
+				} catch (ReflectiveOperationException e) {
+					throw new RuntimeException(e);
+				}
+				// The arrow key turns the cursor to another place (a free place is passed over here).
+				dev.skinset.core.SkinPreset at = null;
+				for (int n = 0; n < 8 && (at == null || at.name.equals(wornBefore)); n++) {
+					mc.gui.screen().keyPressed(new net.minecraft.client.input.KeyEvent(com.mojang.blaze3d.platform.InputConstants.KEY_RIGHT, 0, 0));
+					@SuppressWarnings("unchecked")
+					var placesNow = (java.util.List<dev.skinset.core.SkinPreset>) field(mc.gui.screen(), "slots");
+					at = placesNow.get((int) field(mc.gui.screen(), "cursor"));
+				}
+				expect(at != null && !at.name.equals(wornBefore), "the arrow key points at another look");
+				String aimed = at.name;
+				try {
+					// No key is really down in the test: make this wheel a held one that is just being let go of.
+					var held = mc.gui.screen().getClass().getDeclaredField("keyReleased");
+					held.setAccessible(true);
+					var heldField = mc.gui.screen().getClass().getDeclaredField("held");
+					heldField.setAccessible(true);
+					heldField.setBoolean(mc.gui.screen(), true);
+					held.setBoolean(mc.gui.screen(), false);
+				} catch (ReflectiveOperationException e) {
+					throw new RuntimeException(e);
+				}
+			mc.gui.screen().keyReleased(release);
+			if (mc.isWindowActive()) { // a window in the background ends the hold without wearing, by design
+				expect(aimed.equals(LocalAppearance.skin().name), "letting go of the key wears " + aimed + ", wearing " + LocalAppearance.skin().name);
+				expect(!(mc.gui.screen() instanceof dev.skinset.gui.QuickSwitchScreen), "and closes the wheel");
+			} else {
+				expect(wornBefore.equals(LocalAppearance.skin().name), "an unfocused window wears nothing");
+			}
+		});
+		// Later checks start from a library without stars.
+		context.runOnClient(mc -> PresetStore.get().setFavorite(PresetStore.get().all(), false));
+		context.setScreen(TitleScreen::new);
+		context.waitTicks(5);
+	}
+
+	/** Every widget on a screen, also those inside a container widget (a scrolling list). */
+	private static void collectWidgets(java.util.Collection<? extends net.minecraft.client.gui.components.events.GuiEventListener> from, java.util.List<net.minecraft.client.gui.components.AbstractWidget> into) {
+		for (var element : from) {
+			if (element instanceof net.minecraft.client.gui.components.AbstractWidget widget) {
+				into.add(widget);
+			}
+			if (element instanceof net.minecraft.client.gui.components.events.ContainerEventHandler container) {
+				collectWidgets(container.children(), into);
+			}
+		}
+	}
+
+	/** One part of the test on its own (SKINSET_GAMETEST_ONLY), after the same set-up as the whole test. */
+	private static void runOnly(ClientGameTestContext context, String part) {
+		context.runOnClient(mc -> Settings.get().otherCapesAsked = true); // no question first
+		switch (part) {
+			case "sizes" -> {
+				sizes(context);
+				context.setScreen(TitleScreen::new);
+				context.waitTicks(5);
+			}
+			case "appearance" -> {
+				// The layers panel: as tall as the rows beside it, at a small, a middle and a large window.
+				for (int[] size : new int[][] { { 854, 480 }, { 1280, 720 }, { 1920, 1080 } }) {
+					context.getInput().resizeWindow(size[0], size[1]);
+					context.waitTicks(10);
+					shot(context, "only_appearance_" + size[0], () -> new AppearanceScreen(new TitleScreen()));
+					context.runOnClient(mc -> {
+						// The rows live inside the scrolling list, which is one widget with the others as its children.
+						java.util.List<net.minecraft.client.gui.components.AbstractWidget> widgets = new java.util.ArrayList<>();
+						collectWidgets(net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(mc.gui.screen()), widgets);
+						var doll = widgets.stream().filter(w -> w.getClass().getSimpleName().equals("LayerDoll")).findFirst().orElse(null);
+						expect(doll != null, "the layers figure is on the screen");
+						var all = widgets.stream().filter(w -> w.getClass().getSimpleName().equals("FlatButton")
+								&& w.getMessage().getString().equals(net.minecraft.client.resources.language.I18n.get("skinset.layers.all_on"))).findFirst().orElse(null);
+						expect(all != null, "the buttons under the rows are on the screen");
+						if (doll.getX() < all.getX()) { // beside the rows: the panel reaches the bottom of the buttons
+							expect(doll.getBottom() == all.getBottom(), "the figure's panel is as tall as the rows: " + doll.getBottom() + " vs " + all.getBottom());
+							expect(doll.getY() <= all.getY(), "and starts at their top");
+						}
+					});
+				}
+				context.getInput().resizeWindow(854, 480);
+				context.waitTicks(10);
+				context.setScreen(TitleScreen::new); // the runner wants the game back on the title screen
+				context.waitTicks(2);
+			}
+			case "stage" -> {
+				// A big interface scale (few GUI pixels): the mannequin takes the room there is, and marking does not need a second row of buttons.
+				context.getInput().resizeWindow(1919, 1027);
+				context.waitTicks(10);
+				// The scale can only be set up to what the window allows now, so the window comes first.
+				context.runOnClient(mc -> mc.options.guiScale().set(4));
+				context.waitTicks(10);
+				context.runOnClient(mc -> expect(mc.getWindow().getGuiScaledHeight() < 270, "the interface is scaled up: the screen is " + mc.getWindow().getGuiScaledHeight() + " high"));
+				shot(context, "only_stage_tight", () -> new SkinSetScreen(new TitleScreen()));
+				context.runOnClient(mc -> {
+					java.util.List<net.minecraft.client.gui.components.AbstractWidget> widgets = new java.util.ArrayList<>();
+					collectWidgets(net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(mc.gui.screen()), widgets);
+					var preview = widgets.stream().filter(w -> w.getClass().getSimpleName().equals("LookPreview")).findFirst().orElse(null);
+					expect(preview != null, "the mannequin is on the screen");
+					expect(preview.getHeight() >= 130, "the mannequin uses the room of a small screen: " + preview.getHeight() + " high at a GUI " + mc.getWindow().getGuiScaledHeight() + " high");
+					var wear = widgets.stream().filter(w -> w.getMessage().getString().equals(net.minecraft.client.resources.language.I18n.get("skinset.apply"))
+							|| w.getMessage().getString().equals(net.minecraft.client.resources.language.I18n.get("skinset.worn"))).findFirst().orElse(null);
+					expect(wear != null && wear.getBottom() <= mc.getWindow().getGuiScaledHeight() - 28, "the buttons are above the bottom bar");
+					expect(preview.getBottom() < wear.getY(), "the mannequin ends above the buttons");
+					// The small buttons (star, wheel) stay inside the stage panel and never cut the neighbouring buttons.
+					int stageRight = (int) field(mc.gui.screen(), "leftWidth") - 8;
+					for (String small : new String[] { "star", "wheelBtn" }) {
+						var w = (net.minecraft.client.gui.components.AbstractWidget) field(mc.gui.screen(), small);
+						if (w.visible) {
+							expect(w.getRight() <= stageRight && w.getX() >= 8, small + " is inside the stage panel: " + w.getX() + ".." + w.getRight() + " of " + stageRight);
+						}
+					}
+					// Mark a look: the buttons for marked looks take the row of Wear and Edit.
+					((java.util.Set<dev.skinset.core.SkinPreset>) field(mc.gui.screen(), "marked")).add(PresetStore.get().all().get(0));
+				});
+				context.waitTicks(5);
+				context.takeScreenshot("only_stage_marked");
+				context.runOnClient(mc -> {
+					java.util.List<net.minecraft.client.gui.components.AbstractWidget> widgets = new java.util.ArrayList<>();
+					collectWidgets(net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(mc.gui.screen()), widgets);
+					String del = net.minecraft.client.resources.language.I18n.get("skinset.delete");
+					var bulk = widgets.stream().filter(w -> w.visible && w.getMessage().getString().equals(del)).findFirst().orElse(null);
+					expect(bulk != null, "the button that deletes the marked looks is shown");
+					expect(bulk.getBottom() <= mc.getWindow().getGuiScaledHeight() - 28, "and it is above the bottom bar: " + bulk.getBottom());
+					((java.util.Set<dev.skinset.core.SkinPreset>) field(mc.gui.screen(), "marked")).clear();
+					mc.options.guiScale().set(0);
+				});
+				context.getInput().resizeWindow(854, 480);
+				context.waitTicks(10);
+				context.setScreen(TitleScreen::new);
+				context.waitTicks(2);
+			}
+			case "cape" -> {
+				// The menu player wearing a cape: at rest and in the air; the cape must hang.
+				context.getInput().resizeWindow(1920, 1080);
+				context.waitTicks(10);
+				dev.skinset.core.Settings.get().titlePreview = "right";
+				context.runOnClient(mc -> dev.skinset.client.LocalAppearance.setCape("local:" + dev.skinset.core.CapeStore.get().all().get(0).id));
+				context.setScreen(TitleScreen::new);
+				context.waitTicks(15);
+				context.runOnClient(mc -> {
+					boolean found = false;
+					for (var w : net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(mc.gui.screen())) {
+						found |= w.getClass().getSimpleName().equals("LookPreview");
+					}
+					if (!found) {
+						throw new AssertionError("no mannequin on the title screen: titlePreview=" + dev.skinset.core.Settings.get().titlePreview
+								+ " screen=" + mc.gui.screen());
+					}
+				});
+				context.takeScreenshot("menu_cape_rest");
+				previewField(context, "jumpStart", System.currentTimeMillis());
+				for (int i = 0; i < 3; i++) {
+					context.waitTicks(3);
+					context.takeScreenshot("menu_cape_jump_" + i);
+				}
+				context.runOnClient(mc -> dev.skinset.client.LocalAppearance.setCape(null));
+			}
+			case "feedback" -> {
+				// Wear: the mannequin flashes, the button shows a tick, and a plate says what was worn. At a small and a large window.
+				for (int[] size : new int[][] { { 854, 480 }, { 1920, 1080 } }) {
+					context.getInput().resizeWindow(size[0], size[1]);
+					context.waitTicks(10);
+					context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
+					context.waitTicks(10);
+					context.runOnClient(mc -> {
+						var all = PresetStore.get().all();
+						var look = all.get(all.size() > 1 && field(mc.gui.screen(), "selected") == all.get(0) ? 1 : 0);
+						call(mc.gui.screen(), "applyPreset", new Class<?>[] { dev.skinset.core.SkinPreset.class }, look);
+					});
+					context.waitTicks(1);
+					context.takeScreenshot("only_feedback_" + size[0]);
+					context.runOnClient(mc -> {
+						var bounds = (java.util.List<int[]>) call(field(mc.gui.screen(), "toasts"), "bounds", new Class<?>[0]);
+						expect(!bounds.isEmpty(), "a plate says that the look is worn");
+						for (int[] r : bounds) {
+							expect(r[0] >= 0 && r[1] >= 0 && r[2] <= mc.getWindow().getGuiScaledWidth() && r[3] <= mc.getWindow().getGuiScaledHeight(),
+									"the plate is inside the window: " + java.util.Arrays.toString(r));
+						}
+						expect((Long) field(mc.gui.screen(), "pulseAt") > 0, "the mannequin flashes after Wear");
+					});
+				}
+				context.getInput().resizeWindow(854, 480);
+				context.waitTicks(10);
+				context.setScreen(TitleScreen::new);
+				context.waitTicks(2);
+			}
+			case "search" -> {
+				// The search box has one fixed size: inside the window, clear of the tabs, and it keeps that size while it is used.
+				context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
+				context.waitTicks(10);
+				context.takeScreenshot("only_search_idle");
+				int idle = context.computeOnClient(mc -> ((net.minecraft.client.gui.components.EditBox) field(mc.gui.screen(), "search")).getWidth());
+				context.runOnClient(mc -> {
+					var box = (net.minecraft.client.gui.components.EditBox) field(mc.gui.screen(), "search");
+					expect(box.getRight() <= mc.getWindow().getGuiScaledWidth(), "the search box is inside the window: " + box.getRight());
+					java.util.List<net.minecraft.client.gui.components.AbstractWidget> widgets = new java.util.ArrayList<>();
+					collectWidgets(net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(mc.gui.screen()), widgets);
+					for (var w : widgets) {
+						if (w != box && w.visible && w.getY() < box.getBottom() && w.getBottom() > box.getY()) {
+							expect(w.getRight() <= box.getX() || w.getX() >= box.getRight(), "the search box does not overlap " + w.getMessage().getString());
+						}
+					}
+					mc.gui.screen().setFocused(box);
+					box.setValue("#");
+				});
+				context.waitTicks(14);
+				context.takeScreenshot("only_search_open");
+				int open = context.computeOnClient(mc -> ((net.minecraft.client.gui.components.EditBox) field(mc.gui.screen(), "search")).getWidth());
+				expect(open == idle, "the search box keeps its size when it is used: " + idle + " -> " + open);
+				context.runOnClient(mc -> {
+					var box = (net.minecraft.client.gui.components.EditBox) field(mc.gui.screen(), "search");
+					box.setValue("");
+					mc.gui.screen().setFocused(null);
+				});
+				context.waitTicks(4);
+				context.setScreen(TitleScreen::new);
+				context.waitTicks(2);
+			}
+			case "editor" -> {
+				// The editor at a small window (one column) and a large one (two columns): nothing overlaps, everything is on the screen.
+				for (int[] size : new int[][] { { 854, 480 }, { 1920, 1080 } }) {
+					context.getInput().resizeWindow(size[0], size[1]);
+					context.waitTicks(10);
+					context.runOnClient(mc -> mc.options.guiScale().set(size[0] > 1000 ? 2 : 0)); // the large window at a roomy scale: two columns
+					context.waitTicks(10);
+					context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
+					context.waitTicks(10);
+					context.runOnClient(mc -> callUp(mc.gui.screen(), "openEditor", new Class<?>[] { dev.skinset.core.SkinPreset.class, boolean.class },
+							field(mc.gui.screen(), "selected"), false));
+					context.waitTicks(12);
+					context.takeScreenshot("only_editor_" + size[0]);
+					context.runOnClient(mc -> {
+						expect("LookEditorScreen".equals(mc.gui.screen().getClass().getSimpleName()), "the editor is open");
+						java.util.List<net.minecraft.client.gui.components.AbstractWidget> widgets = new java.util.ArrayList<>();
+						collectWidgets(net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(mc.gui.screen()), widgets);
+						var name = (net.minecraft.client.gui.components.AbstractWidget) field(mc.gui.screen(), "name");
+						var classic = (net.minecraft.client.gui.components.AbstractWidget) field(mc.gui.screen(), "classic");
+						var tags = (net.minecraft.client.gui.components.AbstractWidget) field(mc.gui.screen(), "tags");
+						var folder = (net.minecraft.client.gui.components.AbstractWidget) field(mc.gui.screen(), "folder");
+						expect(name.getBottom() <= classic.getBottom() + 1 && (name.getRight() <= classic.getX() || name.getBottom() <= classic.getY()),
+								"the name does not overlap the arm model");
+						expect(tags.getRight() <= mc.getWindow().getGuiScaledWidth() && folder.getRight() <= mc.getWindow().getGuiScaledWidth(),
+								"the tags and the folder are inside the window");
+						expect(tags.getBottom() <= folder.getY(), "the tags are above the folder");
+					});
+					context.setScreen(TitleScreen::new);
+					context.waitTicks(2);
+				}
+				context.getInput().resizeWindow(854, 480);
+				context.waitTicks(10);
+			}
+			case "sections" -> {
+				// Looks, capes and catalog have one row of sections: the same place, the same height, at a small and a large window.
+				for (int[] size : new int[][] { { 854, 480 }, { 1920, 1080 } }) {
+					context.getInput().resizeWindow(size[0], size[1]);
+					context.waitTicks(10);
+					String[][] screens = { { "looks", "skinset.filter.all" }, { "capes", "skinset.cape.cat.all" }, { "catalog", "skinset.catalog.all" } };
+					int[] firstTab = null;
+					for (String[] screen : screens) {
+						shot(context, "only_sections_" + screen[0] + "_" + size[0], () -> switch (screen[0]) {
+							case "looks" -> new SkinSetScreen(new TitleScreen());
+							case "capes" -> new CapesScreen(new TitleScreen());
+							default -> new SkinSetScreen(new TitleScreen(), SkinSetScreen.Start.CATALOG);
+						});
+						int[] tab = context.computeOnClient(mc -> {
+							java.util.List<net.minecraft.client.gui.components.AbstractWidget> widgets = new java.util.ArrayList<>();
+							collectWidgets(net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(mc.gui.screen()), widgets);
+							String all = net.minecraft.client.resources.language.I18n.get(screen[1]);
+							var first = widgets.stream().filter(w -> w.getMessage().getString().equals(all)).findFirst().orElse(null);
+							expect(first != null, screen[0] + ": the first section is on the screen (" + mc.gui.screen().getClass().getSimpleName() + ")");
+							return new int[] { first.getY(), first.getHeight() };
+						});
+						if (firstTab == null) {
+							firstTab = tab;
+						}
+						expect(tab[0] == firstTab[0] && tab[1] == firstTab[1], screen[0] + ": the row of sections stands where it does on the looks tab: y "
+								+ tab[0] + " height " + tab[1] + ", looks y " + firstTab[0] + " height " + firstTab[1]);
+						if (screen[0].equals("catalog")) {
+							checkCatalogModelChoice(context);
+						}
+					}
+				}
+				context.getInput().resizeWindow(854, 480);
+				context.waitTicks(10);
+				context.setScreen(TitleScreen::new);
+				context.waitTicks(2);
+			}
+			case "import" -> {
+				// The one import screen (sources, smart field) and marking in the catalog, at a small and a large window.
+				// Nothing is submitted, no source is clicked, and the marked skins are never added.
+				for (int[] size : new int[][] { { 854, 480 }, { 1920, 1080 } }) {
+					int w = size[0];
+					context.getInput().resizeWindow(size[0], size[1]);
+					context.waitTicks(10);
+					shot(context, "only_import_" + w, () -> new SkinSetScreen(new TitleScreen(), SkinSetScreen.Start.IMPORT));
+					context.runOnClient(mc -> {
+						var screen = mc.gui.screen();
+						expect("AddSkinScreen".equals(screen.getClass().getSimpleName()), "the import screen is open: " + screen.getClass().getSimpleName());
+						java.util.List<net.minecraft.client.gui.components.AbstractWidget> widgets = new java.util.ArrayList<>();
+						collectWidgets(net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(screen), widgets);
+						int guiW = mc.getWindow().getGuiScaledWidth();
+						int guiH = mc.getWindow().getGuiScaledHeight();
+						for (var wd : widgets) {
+							if (wd.visible) {
+								expect(wd.getX() >= 0 && wd.getY() >= 0 && wd.getRight() <= guiW && wd.getBottom() <= guiH,
+										"inside the window: " + wd.getClass().getSimpleName() + " '" + wd.getMessage().getString() + "' at " + wd.getX() + "," + wd.getY()
+												+ " to " + wd.getRight() + "," + wd.getBottom() + " of " + guiW + "x" + guiH);
+							}
+							expect(!wd.getClass().getSimpleName().equals("DropZone"), "there is no drop box any more");
+							expect(!wd.getMessage().getString().equals(net.minecraft.client.resources.language.I18n.get("skinset.add.tab.apps")),
+									"there is no tab for apps any more");
+							expect(!(wd.visible && wd.getMessage().getString().equals(net.minecraft.client.resources.language.I18n.get("skinset.add.paste"))),
+									"there is no paste button any more");
+						}
+						var input = (net.minecraft.client.gui.components.AbstractWidget) field(screen, "input");
+						expect(input != null, "the smart field is on the screen");
+						for (String key : new String[] { "skinset.apps.launcher", "skinset.apps.prism", "skinset.apps.skinshuffle", "skinset.add.mine", "skinset.add.browse" }) {
+							String text = net.minecraft.client.resources.language.I18n.get(key);
+							var button = widgets.stream().filter(b -> b.getMessage().getString().equals(text)).findFirst().orElse(null);
+							expect(button != null && button.visible, "the button is on the screen: " + key);
+							if (key.startsWith("skinset.apps.")) {
+								boolean apart = button.getRight() <= input.getX() || button.getX() >= input.getRight()
+										|| button.getBottom() <= input.getY() || button.getY() >= input.getBottom();
+								expect(apart, "the source button does not overlap the field: " + key);
+							}
+						}
+					});
+					context.runOnClient(mc -> {
+						try {
+							var f = Class.forName("dev.skinset.gui.CatalogScreen").getDeclaredField("section");
+							f.setAccessible(true);
+							f.setInt(null, -1);
+						} catch (ReflectiveOperationException e) {
+							throw new RuntimeException(e);
+						}
+					});
+					shot(context, "only_import_catalog_" + w, () -> new SkinSetScreen(new TitleScreen(), SkinSetScreen.Start.CATALOG));
+					context.runOnClient(mc -> {
+						var screen = mc.gui.screen();
+						expect("CatalogScreen".equals(screen.getClass().getSimpleName()), "the catalog is open: " + screen.getClass().getSimpleName());
+						var add = (net.minecraft.client.gui.components.AbstractWidget) field(screen, "addButton");
+						expect(add != null && !add.visible, "the add button is hidden while nothing is marked");
+						Object grid = field(screen, "grid");
+						call(grid, "clicked", new Class<?>[] { int.class }, 0);
+						call(grid, "clicked", new Class<?>[] { int.class }, 1);
+					});
+					context.waitTicks(5);
+					context.takeScreenshot("only_import_catalog_marked_" + w);
+					context.runOnClient(mc -> {
+						var screen = mc.gui.screen();
+						expect(((java.util.Set<?>) field(screen, "marked")).size() == 2, "two skins are marked");
+						var add = (net.minecraft.client.gui.components.AbstractWidget) field(screen, "addButton");
+						expect(add.visible, "the add button shows once skins are marked");
+						expect(add.getMessage().getString().equals(net.minecraft.client.resources.language.I18n.get("skinset.review.import", 2)),
+								"the add button counts the marked skins: " + add.getMessage().getString());
+						expect(add.getX() >= 0 && add.getY() >= 0 && add.getRight() <= mc.getWindow().getGuiScaledWidth() && add.getBottom() <= mc.getWindow().getGuiScaledHeight(),
+								"the add button is inside the window");
+						((java.util.Set<?>) field(screen, "marked")).clear(); // nothing is added
+					});
+				}
+				context.getInput().resizeWindow(854, 480);
+				context.waitTicks(10);
+				context.setScreen(TitleScreen::new);
+				context.waitTicks(2);
+			}
+			case "wheel" -> {
+				// The wheel with three saved places, at a small and a large window: every place and the hub's buttons inside the
+				// window, nothing worn by opening it, a right click frees a place, the library's entry puts a look on and takes it off.
+				context.runOnClient(mc -> {
+					var all = PresetStore.get().all();
+					expect(all.size() >= 3, "the library has looks to put on the wheel");
+					Settings.get().wheel = new java.util.ArrayList<>(java.util.Arrays.asList(all.get(0).id, null, all.get(1).id, null, null, all.get(2).id, null, null));
+				});
+				String wornBefore = context.computeOnClient(mc -> LocalAppearance.skin() == null ? "none" : LocalAppearance.skin().name);
+				for (int[] size : new int[][] { { 854, 480 }, { 1920, 1080 } }) {
+					int w = size[0];
+					context.getInput().resizeWindow(size[0], size[1]);
+					context.waitTicks(10);
+					shot(context, "only_wheel_" + w, () -> new dev.skinset.gui.QuickSwitchScreen(false));
+					context.runOnClient(mc -> {
+						var screen = mc.gui.screen();
+						expect(screen instanceof dev.skinset.gui.QuickSwitchScreen, "the wheel is open: " + screen);
+						int guiW = mc.getWindow().getGuiScaledWidth();
+						int guiH = mc.getWindow().getGuiScaledHeight();
+						int tile = (int) field(screen, "tile");
+						int centreX = (int) field(screen, "cx");
+						int centreY = (int) field(screen, "cy");
+						expect(tile >= 20, "the places are big enough to see: " + tile);
+						expect(Math.abs(centreX - guiW / 2) <= 1, "the wheel is in the middle of the window");
+						for (int i = 0; i < 8; i++) {
+							int x = (int) call(screen, "tileX", new Class<?>[] { int.class }, i);
+							int y = (int) call(screen, "tileY", new Class<?>[] { int.class }, i);
+							expect(x >= 0 && y >= 0 && x + tile <= guiW && y + tile <= guiH,
+									"place " + i + " is inside the window: " + x + "," + y + " size " + tile + " of " + guiW + "x" + guiH);
+						}
+						int plate = (int) call(screen, "plateR", new Class<?>[0]);
+						expect(plate * 2 <= guiH * 65 / 100,"the wheel is small: its plate is " + plate * 2 + " of " + guiH + " tall");
+						@SuppressWarnings("unchecked")
+						var slots = (java.util.List<dev.skinset.core.SkinPreset>) field(screen, "slots");
+						expect(slots.size() == 8 && slots.stream().filter(java.util.Objects::nonNull).count() == 3, "three places are filled, five are free");
+						expect(wornBefore.equals((LocalAppearance.skin() == null ? "none" : LocalAppearance.skin().name)), "opening the wheel wears nothing");
+						// The middle of the hub is the dead zone; right of it is place 2, above it place 0.
+						Class<?>[] two = { double.class, double.class };
+						expect((int) call(screen, "sectorAt", two, (double) centreX, (double) centreY) == -1, "the hub aims at nothing");
+						expect((int) call(screen, "sectorAt", two, (double) centreX + 5 * tile, (double) centreY) == 2, "the right is place 2");
+						expect((int) call(screen, "sectorAt", two, (double) centreX, (double) centreY - 5 * tile) == 0, "the top is place 0");
+					});
+				}
+				// A right click on a filled place frees it (the other saved places stay); the wheel stays and nothing is worn.
+				context.runOnClient(mc -> {
+					var screen = mc.gui.screen();
+					int tile = (int) field(screen, "tile");
+					double x = (int) call(screen, "tileX", new Class<?>[] { int.class }, 2) + tile / 2.0;
+					double y = (int) call(screen, "tileY", new Class<?>[] { int.class }, 2) + tile / 2.0;
+					screen.mouseClicked(new net.minecraft.client.input.MouseButtonEvent(x, y,
+							new net.minecraft.client.input.MouseButtonInfo(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_RIGHT, 0)), false);
+					var saved = Settings.get().wheel;
+					expect(saved != null && saved.size() == 8 && saved.get(2) == null && saved.get(0) != null && saved.get(5) != null,
+							"the right click freed place 2 only: " + saved);
+					expect(screen instanceof dev.skinset.gui.QuickSwitchScreen && wornBefore.equals((LocalAppearance.skin() == null ? "none" : LocalAppearance.skin().name)), "freeing a place wears nothing");
+				});
+				// The library's entry: a look goes into the first free place, and the same entry takes it off again.
+				context.runOnClient(mc -> {
+					var look = PresetStore.get().all().get(1);
+					expect(dev.skinset.core.Wheel.toggle(Settings.get(), PresetStore.get().all(), look), "the look is put on the wheel");
+					expect(look.id.equals(Settings.get().wheel.get(1)), "into the first free place");
+					expect(!dev.skinset.core.Wheel.toggle(Settings.get(), PresetStore.get().all(), look), "and taken off again");
+					expect(Settings.get().wheel.get(1) == null, "leaving the place free");
+					Settings.get().wheel = null; // back to a wheel that fills itself
+					Settings.get().save();
+				});
+				context.getInput().resizeWindow(854, 480);
+				context.waitTicks(10);
+				context.setScreen(TitleScreen::new);
+				context.waitTicks(2);
+			}
+			case "sharing" -> {
+				sharing(context);
+				context.runOnClient(mc -> {
+					if (!dev.skinset.mixin.AbstractClientPlayerAccess.class
+							.isAssignableFrom(net.minecraft.client.player.AbstractClientPlayer.class)) {
+						throw new AssertionError("Mixin on AbstractClientPlayer is not applied: it does not implement AbstractClientPlayerAccess");
+					}
+					if (mc.player == null) {
+						dev.skinset.client.LocalPlayerSkinRefresh.reset();
+					}
+				});
+				context.setScreen(TitleScreen::new);
+				context.waitTicks(5);
+			}
+			case "a11y" -> {
+				a11y(context);
+				context.setScreen(TitleScreen::new);
+				context.waitTicks(5);
+			}
+			default -> throw new AssertionError("Unknown SKINSET_GAMETEST_ONLY: " + part);
+		}
+	}
+
+	/**
+	 * The catalog's arm model is a choice of three at the end of the row of sections with exactly one lit: "All" at first,
+	 * Slim narrows the list to slim skins, All brings every skin back. Only the filter changes; nothing is added.
+	 */
+	private static void checkCatalogModelChoice(ClientGameTestContext context) {
+		context.runOnClient(mc -> {
+			var screen = mc.gui.screen();
+			java.util.List<net.minecraft.client.gui.components.AbstractWidget> widgets = new java.util.ArrayList<>();
+			collectWidgets(net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(screen), widgets);
+			String wide = net.minecraft.client.resources.language.I18n.get("skinset.model.wide");
+			String slim = net.minecraft.client.resources.language.I18n.get("skinset.model.slim");
+			var wideButton = widgets.stream().filter(w -> w.getMessage().getString().equals(wide)).findFirst().orElse(null);
+			var slimButton = widgets.stream().filter(w -> w.getMessage().getString().equals(slim)).findFirst().orElse(null);
+			expect(wideButton != null && slimButton != null, "the arm model choice is on the catalog");
+			// "All" of the model choice is the one right before Wide, on the same row.
+			var allButton = widgets.stream().filter(w -> w.getY() == wideButton.getY() && w.getRight() <= wideButton.getX()
+					&& w.getRight() >= wideButton.getX() - 4).findFirst().orElse(null);
+			expect(allButton != null, "the arm model choice has a neutral option before Wide");
+			java.util.function.Predicate<net.minecraft.client.gui.components.AbstractWidget> lit = w -> (Boolean) callUp(w, "isSelected", new Class<?>[0]);
+			expect(lit.test(allButton) && !lit.test(wideButton) && !lit.test(slimButton), "at first exactly the neutral option is lit");
+			int all = ((java.util.List<?>) field(screen, "shown")).size();
+			((net.minecraft.client.gui.components.Button.OnPress) field(slimButton, "onPress")).onPress((net.minecraft.client.gui.components.Button) slimButton);
+			expect(!lit.test(allButton) && !lit.test(wideButton) && lit.test(slimButton), "after Slim exactly Slim is lit");
+			java.util.List<?> shown = (java.util.List<?>) field(screen, "shown");
+			expect(shown.size() <= all, "Slim narrows the list: " + shown.size() + " of " + all);
+			for (Object e : shown) {
+				expect((Boolean) callUp(e, "slim", new Class<?>[0]), "only slim skins are shown");
+			}
+			((net.minecraft.client.gui.components.Button.OnPress) field(allButton, "onPress")).onPress((net.minecraft.client.gui.components.Button) allButton);
+			expect(lit.test(allButton) && !lit.test(slimButton), "All is lit again");
+			expect(((java.util.List<?>) field(screen, "shown")).size() == all, "All shows every skin again");
+		});
+	}
+
+	private static void writeSkin(java.nio.file.Path file, int argb, long modified) {
+		java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(64, 64, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+		for (int x = 0; x < 64; x++) {
+			for (int y = 0; y < 64; y++) {
+				img.setRGB(x, y, argb);
+			}
+		}
+		try {
+			javax.imageio.ImageIO.write(img, "png", file.toFile());
+			java.nio.file.Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(modified));
+		} catch (java.io.IOException e) {
+			throw new RuntimeException(e);
+		}
+	}
+
+	/**
+	 * A look that follows a file takes the picture when the file is saved (also one saved while the game was closed),
+	 * keeps its arm model, leaves the library's index alone, and sends nothing to the account.
+	 */
+	private static void watching(ClientGameTestContext context) {
+		final java.nio.file.Path file;
+		try {
+			file = java.nio.file.Files.createTempFile("skinset-follow", ".png");
+		} catch (java.io.IOException e) {
+			throw new RuntimeException(e);
+		}
+		long start = System.currentTimeMillis();
+		String[] id = new String[1];
+		byte[][] seen = new byte[2][];
+		try {
+			// The look has picture A; the file already holds picture B (saved "while the game was closed").
+			writeSkin(file, 0xFF2040A0, start);
+			context.runOnClient(mc -> {
+				try {
+					PresetStore store = PresetStore.get();
+					dev.skinset.core.SkinPreset look = store.add("Follower", "slim", java.nio.file.Files.readAllBytes(file));
+					seen[0] = store.read(look);
+					writeSkin(file, 0xFFC03020, start + 5_000);
+					look.watchPath = file.toString();
+					store.save();
+					id[0] = look.id;
+				} catch (Exception e) {
+					throw new RuntimeException(e);
+				}
+			});
+			context.waitTicks(100);
+			context.runOnClient(mc -> {
+				try {
+					PresetStore store = PresetStore.get();
+					dev.skinset.core.SkinPreset look = store.byId(id[0]);
+					expect(look != null, "the followed look is still there");
+					expect(!java.util.Arrays.equals(seen[0], store.read(look)), "a file saved while the game was closed is taken at the first look");
+					expect("slim".equals(look.model), "the arm model the player chose is kept: " + look.model);
+					expect(look.revision() == 1, "textures are told to load the new picture: " + look.revision());
+					expect(!dev.skinset.client.AppearanceService.syncing(), "a change of the file is never sent to the account by itself");
+					seen[1] = store.read(look);
+				} catch (java.io.IOException e) {
+					throw new RuntimeException(e);
+				}
+			});
+			// Saved again while the game runs: it is seen, seen again unchanged, then read.
+			writeSkin(file, 0xFF30A050, start + 10_000);
+			context.waitTicks(220);
+			context.runOnClient(mc -> {
+				try {
+					PresetStore store = PresetStore.get();
+					dev.skinset.core.SkinPreset look = store.byId(id[0]);
+					expect(!java.util.Arrays.equals(seen[1], store.read(look)), "the look took the picture the file was saved with");
+					expect(look.revision() == 2, "and the textures know: " + look.revision());
+					expect("slim".equals(look.model), "the model is still the player's choice");
+					expect(!dev.skinset.client.AppearanceService.syncing(), "still nothing sent to the account");
+					seen[1] = store.read(look);
+					// A file that is no skin changes nothing and is left alone.
+					java.nio.file.Files.writeString(file, "not a picture");
+					java.nio.file.Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(start + 20_000));
+				} catch (java.io.IOException e) {
+					throw new RuntimeException(e);
+				}
+			});
+			context.waitTicks(120);
+			context.runOnClient(mc -> {
+				try {
+					PresetStore store = PresetStore.get();
+					dev.skinset.core.SkinPreset look = store.byId(id[0]);
+					expect(dev.skinset.client.SkinWatcher.failures >= 1, "the file that is no skin was looked at and turned down");
+					expect(look.revision() == 2, "a file that is not a skin changes nothing: revision " + look.revision());
+					expect(java.util.Arrays.equals(seen[1], store.read(look)), "the picture is as it was");
+				} catch (java.io.IOException e) {
+					throw new RuntimeException(e);
+				}
+			});
+		} finally {
+			// Whatever happened, later sections start without the followed look and the temporary file.
+			context.runOnClient(mc -> {
+				PresetStore store = PresetStore.get();
+				dev.skinset.core.SkinPreset look = id[0] == null ? null : store.byId(id[0]);
+				if (look != null) {
+					look.watchPath = null;
+					store.remove(look);
+				}
+			});
+			try {
+				java.nio.file.Files.deleteIfExists(file);
+			} catch (java.io.IOException e) {
+				// a temp file left behind is harmless
+			}
+		}
+		shot(context, "settings_interface", () -> new dev.skinset.gui.SettingsScreen(new TitleScreen()));
+		shot(context, "appearance_layers", () -> new AppearanceScreen(new TitleScreen()));
+		context.getInput().resizeWindow(1920, 1080);
+		context.waitTicks(10);
+		shot(context, "wide_appearance", () -> new AppearanceScreen(new TitleScreen()));
+		shot(context, "wide_settings", () -> new dev.skinset.gui.SettingsScreen(new TitleScreen()));
+		shot(context, "wide_library", () -> new SkinSetScreen(new TitleScreen()));
+		context.getInput().resizeWindow(854, 480);
+		context.waitTicks(10);
 	}
 
 	private static void expect(boolean ok, String what) {

@@ -42,7 +42,7 @@ public final class CapesScreen extends Screen {
 	private String selected = SkinPreset.NO_CAPE;
 	private CapeGrid grid;
 	private LookPreview preview;
-	private Component statusText = Component.empty();
+	private final Toast toasts = new Toast();
 	private Button apply;
 	private Button remove;
 	private int leftWidth;
@@ -67,14 +67,11 @@ public final class CapesScreen extends Screen {
 		leftWidth = Chrome.stageWidth(this);
 		int top = Chrome.contentTop();
 		int bottom = Chrome.footerTop(this);
-		int tabsEnd = TabBar.add(this, parent, TabBar.Tab.CAPES, this::addRenderableWidget);
+		int tabsEnd = TabBar.add(this, parent, TabBar.Tab.CAPES, true, this::addRenderableWidget);
 
 		// Top bar: type a name and its OptiFine cape is looked up by itself and added to the list when found.
-		int nickX = Math.min(Math.max(tabsEnd + 8, width - Chrome.PAD - 170), width - Chrome.PAD - 50);
 		String oldNick = nick == null ? "" : nick.getValue();
-		nick = addRenderableWidget(new Ui.FlatEditBox(font, nickX, 5, width - Chrome.PAD - nickX, 18, Component.translatable("skinset.cape.nick_hint")));
-		nick.setMaxLength(16);
-		nick.setHint(Component.translatable("skinset.cape.nick_check").withStyle(net.minecraft.ChatFormatting.DARK_GRAY));
+		nick = addRenderableWidget(Chrome.searchBox(this, font, tabsEnd, Component.translatable("skinset.cape.nick_check"), 16));
 		nick.setValue(oldNick);
 		nick.setResponder(v -> nickTypedAt = System.currentTimeMillis());
 
@@ -87,47 +84,47 @@ public final class CapesScreen extends Screen {
 		// Stage, centred vertically: the player seen from behind, the elytra switch, name, state and status.
 		// The buttons live in a dock fixed to the bottom of the panel; the preview takes what is left above.
 		dockTop = bottom - 8 - 44;
-		int statusBlock = 22;
-		int previewHeight = Math.max(60, Math.min(190, dockTop - 26 - top - 8 - statusBlock - 4));
+		int statusBlock = 14; // a plate (see Toast)
+		// On a small screen (a big interface scale) the mannequin shrinks to end above the dock (name, state, buttons) and the
+		// plates stand on its feet instead of under it, as on the skins tab.
+		boolean tight = dockTop - 26 - top - 8 - statusBlock - 4 < 60;
+		int previewHeight = tight ? Math.max(20, dockTop - 30 - 2 - top - 2)
+				: Math.max(60, Math.min(Chrome.PREVIEW_MAX, dockTop - 26 - top - 8 - statusBlock - 4));
+		previewHeight = Math.min(previewHeight, (leftWidth - 2 * Chrome.PAD) * 4 / 3); // never wider than the stage
 		int previewWidth = previewHeight * 3 / 4;
-		int blockTop = top + Math.max(8, (dockTop - 26 - top - statusBlock - previewHeight) / 2);
+		int blockTop = tight ? top + 2 : top + Math.max(8, (dockTop - 26 - top - statusBlock - previewHeight) / 2);
 		preview = addRenderableWidget(new LookPreview(previewWidth, previewHeight, 155f, this::previewLook).playful().followHead());
 		preview.setX((leftWidth - previewWidth) / 2);
 		preview.setY(blockTop);
-		Ui.FlatButton elytraToggle = Chrome.button("skinset.cape.elytra", Ui.Style.TAB, b -> {
-			elytra = !elytra;
-			((Ui.FlatButton) b).setSelected(elytra);
-		}, this::addRenderableWidget);
-		elytraToggle.setSelected(elytra);
-		elytraToggle.setRectangle(leftWidth - 24, 20, 12, dockTop + 24);
+		// The same on/off row as in the settings, so it reads as a switch even when it is off.
+		Ui.OptionRow elytraToggle = addRenderableWidget(new Ui.OptionRow(leftWidth - 24, Component.translatable("skinset.cape.elytra"),
+				() -> Component.translatable(elytra ? "options.on" : "options.off"), () -> elytra, () -> elytra = !elytra, false));
+		elytraToggle.setPosition(12, dockTop + 24);
 
 		// Wear and Delete under the name, like Wear and Edit on the skins tab.
 		int inner = leftWidth - 2 * 12;
 		int half = (inner - 4) / 2;
 		buttonsY = dockTop;
-		statusY = blockTop + previewHeight + 3;
+		statusY = tight ? dockTop - 30 - 16 : blockTop + previewHeight + 3; // never over the name or Wear and Delete
 		apply = Chrome.button("skinset.apply", Ui.Style.PRIMARY, b -> applySelected(), this::addRenderableWidget);
 		apply.setRectangle(half, 20, 12, buttonsY);
 		remove = Chrome.button("skinset.delete", Ui.Style.DANGER, b -> confirmRemove(), this::addRenderableWidget);
 		remove.setRectangle(inner - half - 4, 20, 12 + half + 4, buttonsY);
 
 		int panelX = leftWidth + Chrome.PAD;
-		// Category tabs over the grid.
-		int tabX = panelX;
+		// The sections over the grid, the same row as on the other screens with a list.
+		List<SectionBar.Item> sections = new java.util.ArrayList<>();
 		for (Category c : Category.values()) {
-			Ui.FlatButton tab = Ui.button(Component.translatable(c.key), Ui.Style.TAB, b -> {
+			sections.add(new SectionBar.Item(Component.translatable(c.key), c.icon, c == category, () -> {
 				category = c;
 				rebuild();
 				rebuildWidgets();
-			});
-			tab.setSelected(c == category);
-			tab.setRectangle(font.width(tab.getMessage()) + 14, 18, tabX, top + Chrome.PAD);
-			addRenderableWidget(tab);
-			tabX += tab.getWidth() + 2;
+			}));
 		}
+		SectionBar.Row bar = SectionBar.add(this::addRenderableWidget, panelX, top + Chrome.PAD, width - Chrome.PAD - 4, sections);
 		grid = addRenderableWidget(new CapeGrid(font));
 		grid.setX(panelX);
-		grid.setY(top + Chrome.PAD + 24);
+		grid.setY(bar.bottom() + SectionBar.BELOW);
 		grid.setWidth(width - panelX - Chrome.PAD);
 		grid.setHeight(bottom - Chrome.PAD - grid.getY());
 		rebuild();
@@ -176,15 +173,17 @@ public final class CapesScreen extends Screen {
 
 	/** Cape groups shown as tabs over the grid. "No cape" is in every group. */
 	private enum Category {
-		ALL("skinset.cape.cat.all"),
-		MINECRAFT("skinset.cape.cat.minecraft"),
-		OPTIFINE("skinset.cape.cat.optifine"),
-		SERVICES("skinset.cape.cat.services");
+		ALL("skinset.cape.cat.all", Icon.ALL),
+		MINECRAFT("skinset.cape.cat.minecraft", Icon.MINECRAFT),
+		OPTIFINE("skinset.cape.cat.optifine", Icon.OPTIFINE),
+		SERVICES("skinset.cape.cat.services", Icon.MORE);
 
 		final String key;
+		final Icon icon;
 
-		Category(String key) {
+		Category(String key, Icon icon) {
 			this.key = key;
+			this.icon = icon;
 		}
 
 		boolean has(String ref) {
@@ -220,20 +219,20 @@ public final class CapesScreen extends Screen {
 		int centerX = leftWidth / 2;
 		int textWidth = leftWidth - 2 * Chrome.PAD;
 		int y = dockTop - 26;
-		g.centeredText(font, Component.literal(font.plainSubstrByWidth(CapeChoices.label(selected).getString(), textWidth)), centerX, y, Chrome.WHITE);
+		Ui.centeredText(g, font, Component.literal(font.plainSubstrByWidth(CapeChoices.label(selected).getString(), textWidth)), centerX, y, Chrome.WHITE);
 		y += 11;
 		boolean on = selected.equals(activeRef());
-		g.centeredText(font, Component.translatable(on ? "skinset.cape.worn" : "skinset.rotate"), centerX, y, on ? Ui.accent() : Chrome.MUTED);
+		Ui.centeredText(g, font, Component.translatable(on ? "skinset.cape.worn" : "skinset.rotate"), centerX, y, on ? Ui.accent() : Chrome.MUTED);
 		y = statusY;
-		Component shown = statusText;
-		if (shown.getString().isEmpty()) {
-			if (OwnedCapes.state() == OwnedCapes.State.LOADING) {
-				shown = Component.translatable("skinset.add.loading");
-			} else if (OwnedCapes.state() == OwnedCapes.State.FAILED) {
-				shown = OwnedCapes.error().copy().withStyle(ChatFormatting.RED);
-			}
+		if (busy) {
+			toasts.pin(Toast.Kind.INFO, Icon.RECENT, Component.translatable("skinset.applying"), null);
 		}
-		Ui.status(g, font, shown, centerX, y, textWidth, Chrome.WHITE, 2, mouseX, mouseY);
+		if (OwnedCapes.state() == OwnedCapes.State.LOADING) {
+			toasts.pin(Toast.Kind.INFO, Icon.RECENT, Component.translatable("skinset.add.loading"), null);
+		} else if (OwnedCapes.state() == OwnedCapes.State.FAILED) {
+			toasts.pin(Toast.Kind.ERROR, Icon.CROSS, OwnedCapes.error(), OwnedCapes.error());
+		}
+		toasts.render(g, font, mouseX, mouseY, centerX, y, textWidth);
 		Chrome.hint(g, font, this, Component.translatable("skinset.cape.hint"), hintLeft, hintRight);
 		refreshButtons();
 	}
@@ -294,13 +293,13 @@ public final class CapesScreen extends Screen {
 			Settings s = Settings.get();
 			s.activeCapeRef = ref;
 			s.save();
-			say(Component.translatable("skinset.cape.applied_local", CapeChoices.label(ref)));
+			toasts.show(Toast.Kind.OK, Icon.CHECK, Component.translatable("skinset.toast.cape", CapeChoices.label(ref)),
+					Component.translatable("skinset.cape.applied_local", CapeChoices.label(ref)));
 			return;
 		}
 		String token = minecraft.getUser().getAccessToken();
 		String capeId = ref.startsWith("mojang:") ? ref.substring(7) : null;
 		busy = true;
-		say(Component.translatable("skinset.applying"));
 		dev.skinset.core.Net.run(() -> {
 			try {
 				CapeApi.setActive(token, capeId);
@@ -321,7 +320,8 @@ public final class CapesScreen extends Screen {
 			Settings s = Settings.get();
 			s.activeCapeRef = null;
 			s.save();
-			say(Component.translatable("skinset.cape.applied", CapeChoices.label(ref)));
+			toasts.show(Toast.Kind.OK, Icon.CHECK, Component.translatable("skinset.toast.cape", CapeChoices.label(ref)),
+					Component.translatable("skinset.cape.applied", CapeChoices.label(ref)));
 		}));
 	}
 
@@ -393,7 +393,7 @@ public final class CapesScreen extends Screen {
 			say(Component.translatable("skinset.error.no_player").withStyle(ChatFormatting.RED));
 			return;
 		}
-		say(Component.translatable("skinset.add.loading"));
+		toasts.show(Toast.Kind.INFO, Icon.RECENT, Component.translatable("skinset.add.loading"));
 		dev.skinset.core.Net.supply(() -> {
 			List<Found> found = new java.util.ArrayList<>();
 			String uuid = null;
@@ -460,7 +460,7 @@ public final class CapesScreen extends Screen {
 			say(Component.translatable("skinset.error.no_player").withStyle(ChatFormatting.RED));
 			return;
 		}
-		say(Component.translatable("skinset.add.loading"));
+		toasts.show(Toast.Kind.INFO, Icon.RECENT, Component.translatable("skinset.add.loading"));
 		dev.skinset.core.Net.supply(() -> {
 			try {
 				return dev.skinset.cape.OptifineCapes.fetch(name);
@@ -498,8 +498,11 @@ public final class CapesScreen extends Screen {
 		OptifineEditor.open(this, this::say);
 	}
 
+	/** Shows what happened as a plate: red text means a failure (a red plate), anything else a calm one. */
 	private void say(Component text) {
-		statusText = text;
+		var color = text.getStyle().getColor();
+		boolean bad = color != null && color.getValue() == net.minecraft.network.chat.TextColor.fromLegacyFormat(ChatFormatting.RED).getValue();
+		toasts.show(bad ? Toast.Kind.ERROR : Toast.Kind.OK, bad ? Icon.CROSS : Icon.CHECK, text, text);
 	}
 
 	private final class CapeGrid extends CardGrid {
@@ -513,11 +516,6 @@ public final class CapesScreen extends Screen {
 		@Override
 		int cardCount() {
 			return choices.size();
-		}
-
-		@Override
-		int fixedColumns() {
-			return Settings.get().capeColumns;
 		}
 
 		@Override
@@ -535,7 +533,7 @@ public final class CapesScreen extends Screen {
 			return choices.get(index).label();
 		}
 
-		/** Like the skins: a click selects, two in a row wear, Ctrl/Shift + click marks. */
+		/** A click chooses a cape, two in a row wear it (Ctrl/Shift do nothing special: capes are not marked). */
 		@Override
 		boolean cardClicked(int cell, boolean left, boolean modifier, boolean ignoredDoubleClick) {
 			long now = System.currentTimeMillis();
@@ -544,11 +542,7 @@ public final class CapesScreen extends Screen {
 			lastClickAt = now;
 			String ref = choices.get(cell).ref();
 			selected = ref;
-			if (modifier) {
-				if (!marked.remove(ref)) {
-					marked.add(ref);
-				}
-			} else if (twice) {
+			if (twice) { // no marking of several capes: a click chooses one, two in a row wear it
 				applySelected();
 			}
 			return true;
@@ -580,7 +574,6 @@ public final class CapesScreen extends Screen {
 
 		@Override
 		void drawCard(GuiGraphicsExtractor g, int index, int x, int y, int w, int h, boolean hover) {
-			int accent = Ui.accent();
 			CapeChoices.Choice c = choices.get(index);
 			boolean isSelected = java.util.Objects.equals(c.ref(), selected);
 			boolean isMarked = marked.contains(c.ref());
@@ -607,18 +600,21 @@ public final class CapesScreen extends Screen {
 			} else if (t != null) {
 				int k = Math.max(1, t.width() / 64);
 				// Front face of the cape: 10x16 at (1,1) in a 64x32 layout, scaled by the texture's resolution factor.
-				int scale = Math.max(2, Math.min(artH / 16, (w - 16) / 10));
+				int scale = Math.max(1, Math.min(artH / 16, (w - 16) / 10));
 				g.blit(RenderPipelines.GUI_TEXTURED, t.id(), x + (w - 10 * scale) / 2, y + 7 + (artH - 16 * scale) / 2, k, k,
 						10 * scale, 16 * scale, 10 * k, 16 * k, t.width(), t.height());
 			} else if (SkinPreset.NO_CAPE.equals(c.ref())) {
+				// An empty frame the size a cape would have on this card, crossed out.
+				int scale = Math.max(1, Math.min(artH / 16, (w - 16) / 10));
 				int cx = x + w / 2;
 				int cy = y + 7 + artH / 2;
-				g.outline(cx - 15, cy - 24, 30, 48, 0x55FFFFFF);
-				g.centeredText(font, "✕", cx, cy - 4, MUTED);
+				g.outline(cx - 5 * scale, cy - 8 * scale, 10 * scale, 16 * scale, Ui.FAINT);
+				int k = Math.max(1, (scale + 1) / 2);
+				Icon.CROSS.draw(g, cx - Icon.CROSS.w * k / 2, cy - Icon.CROSS.h * k / 2, k, 0xFFFFFFFF);
 			}
 			// One line sits where the skin names do; two lines sit higher, so they never reach the bar along the bottom.
 			int lines = Math.min(2, font.split(c.label(), w - 6).size());
-			wrapped(g, c.label(), x + w / 2, y + h - 3 - 10 * Math.max(1, lines), w - 6, isWorn ? accent : isSelected || isMarked || hover ? ACCENT : MUTED, 2);
+			wrapped(g, c.label(), x + w / 2, y + h - 3 - 10 * Math.max(1, lines), w - 6, nameColor(isWorn, isSelected, isMarked, hover), 2);
 		}
 	}
 }

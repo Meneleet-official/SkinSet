@@ -6,7 +6,7 @@ base {
 	archivesName = "skinset-paper"
 }
 
-// Same version string as the mod, e.g. 1.0.0-alpha.1+mc26.3
+// Same version string as the mod, e.g. 1.0.0+mc26.3
 version = rootProject.version
 
 repositories {

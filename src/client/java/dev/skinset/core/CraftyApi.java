@@ -308,7 +308,7 @@ public final class CraftyApi {
 	private static JsonObject getJson(String base, String url, boolean listing) throws SkinException {
 		HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(listing ? 15 : 10))
 				.header("User-Agent", userAgent()).header("Accept", "application/json").GET();
-		String key = Settings.get().craftyKey;
+		String key = Secrets.craftyKey(); // personal key (optional): raises the request limit; sent only to api.crafty.gg
 		boolean keyed = BASE.equals(base) && key != null && key.trim().startsWith("crafty_");
 		if (keyed) {
 			builder.header("Authorization", "Bearer " + key.trim());

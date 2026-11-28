@@ -32,12 +32,13 @@ abstract class OptionsScreen extends Screen {
 		leftWidth = Chrome.stageWidth(this);
 		int top = Chrome.contentTop();
 		int bottom = Chrome.footerTop(this);
-		TabBar.add(this, parent, tab, this::addRenderableWidget);
+		TabBar.add(this, parent, tab, false, this::addRenderableWidget);
 
 		Button done = Chrome.button("gui.done", b -> onClose(), this::addRenderableWidget);
 		Chrome.footer(this, font, List.of(), List.of(done));
 
-		int previewHeight = Math.max(60, Math.min(210, bottom - top - 2 * Chrome.PAD - 26));
+		int previewHeight = Math.max(60, Math.min(Chrome.PREVIEW_MAX, bottom - top - 2 * Chrome.PAD - 26));
+		previewHeight = Math.min(previewHeight, (leftWidth - 2 * Chrome.PAD) * 4 / 3); // never wider than the stage
 		int previewWidth = previewHeight * 3 / 4;
 		preview = addRenderableWidget(new LookPreview(previewWidth, previewHeight, -35f, () -> new LookPreview.Look(LookPreview.ownSkin(), LookPreview.currentLayers(), false)).followHead());
 		preview.setX((leftWidth - previewWidth) / 2);
@@ -45,8 +46,11 @@ abstract class OptionsScreen extends Screen {
 
 		int panelX = leftWidth + Chrome.PAD;
 		int panelW = width - panelX - Chrome.PAD;
-		int fullW = Math.min(360, panelW - 14); // room for the scrollbar
+		// Rows grow with the window up to a comfortable reading width, and then stand in the middle of the panel.
+		int fullW = Math.min(520, panelW - 14); // room for the scrollbar
 		LinearLayout column = LinearLayout.vertical().spacing(2);
+		column.defaultCellSetting().alignHorizontallyCenter();
+		column.addChild(net.minecraft.client.gui.layouts.SpacerElement.width(panelW - 14));
 		build(column, fullW, (fullW - 4) / 2);
 
 		ScrollableLayout scroll = new ScrollableLayout(minecraft, column, bottom - top - 2 * Chrome.PAD);
@@ -74,7 +78,7 @@ abstract class OptionsScreen extends Screen {
 		super.extractRenderState(g, mouseX, mouseY, partialTick);
 		smooth.drawBar(g, width - Chrome.PAD - 2);
 		int y = preview.getY() + preview.getHeight() + 4;
-		g.centeredText(font, Component.translatable("skinset.rotate"), leftWidth / 2, y, Chrome.MUTED);
+		Ui.centeredText(g, font, Component.translatable("skinset.rotate"), leftWidth / 2, y, Chrome.MUTED);
 		Ui.status(g, font, status, leftWidth / 2, y + 11, leftWidth - 2 * Chrome.PAD, Chrome.WHITE, 2, mouseX, mouseY);
 	}
 

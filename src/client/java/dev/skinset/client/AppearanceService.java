@@ -28,6 +28,8 @@ public final class AppearanceService {
 	/** The picture and arm model that already reached Mojang: a retry after a failed cape change must not send them again. */
 	private static volatile String skinSent;
 	private static volatile SkinPreset pending;
+	/** Counts the presses of Wear: an upload started before the latest one must not finish it (the same look may be worn again with a new picture). */
+	private static volatile int generation;
 	private static volatile boolean working;
 	private static boolean restored;
 	private static volatile long nextTry;
@@ -44,8 +46,47 @@ public final class AppearanceService {
 		return pending != null;
 	}
 
+	/** What goes to the account is the picture as it was when Wear was pressed, whatever happens to the look's file meanwhile. */
+	private static volatile byte[] pendingPng;
+
+	/** The look took a new picture from its file; the account still has the old one until Wear is pressed again. */
+	public static void markStale(SkinPreset p) {
+		if (!OfflineMode.active()) {
+			PresetStore.get().setStaleId(p.id); // kept on disk: after a restart Wear is still offered
+		}
+	}
+
+	/** Does the account have an older picture of this look than the one SkinSet shows? */
+	public static boolean stale(SkinPreset p) {
+		return p != null && p.id.equals(PresetStore.get().staleId());
+	}
+
+	/** The look worn right now as far as SkinSet knows: the one shown here, else the one last put on the account. Null when unknown. */
+	public static SkinPreset worn() {
+		SkinPreset local = LocalAppearance.skin();
+		PresetStore store = PresetStore.get();
+		return local != null ? store.byId(local.id) : store.byId(store.appliedId());
+	}
+
+	/** The look worn before this one, when it is still in the library and is not the one worn now; else null. */
+	public static SkinPreset previous() {
+		PresetStore store = PresetStore.get();
+		SkinPreset p = store.byId(store.previousId());
+		return p == null || p == worn() ? null : p;
+	}
+
 	/** Render thread. */
 	public static void apply(SkinPreset p) {
+		generation++;
+		PresetStore store = PresetStore.get();
+		store.setStaleId(null); // what is sent now is the picture as it is
+		SkinPreset before = worn();
+		if (before == null || !before.id.equals(p.id)) {
+			if (before != null) {
+				store.setPreviousId(before.id); // "back to the previous look" has somewhere to go
+			}
+			store.markWorn(p); // putting the worn look on again (an edit of it was saved) is not a new wear
+		}
 		LocalAppearance.show(p);
 		applyLayers(p);
 		if (OfflineMode.active()) {
@@ -54,6 +95,13 @@ public final class AppearanceService {
 			PresetStore.get().setAppliedId(p.id);
 			Settings.get().save();
 			status = Component.translatable("skinset.status.offline", p.name).withStyle(ChatFormatting.GREEN);
+			return;
+		}
+		try {
+			pendingPng = store.read(p); // taken now: a retry minutes later sends this picture, not a newer one
+		} catch (java.io.IOException e) {
+			pending = null;
+			status = Component.translatable("skinset.status.local_only", Component.translatable("skinset.error.io")).withStyle(ChatFormatting.RED);
 			return;
 		}
 		pending = p;
@@ -110,10 +158,8 @@ public final class AppearanceService {
 		status = Component.translatable("skinset.applying");
 		String token = mc.getUser().getAccessToken();
 		// Snapshot everything on the render thread so an edit made meanwhile can never produce a torn upload.
-		byte[] png;
-		try {
-			png = PresetStore.get().read(p);
-		} catch (java.io.IOException e) {
+		byte[] png = pendingPng;
+		if (png == null) {
 			working = false;
 			pending = null;
 			status = Component.translatable("skinset.status.local_only", Component.translatable("skinset.error.io")).withStyle(ChatFormatting.RED);
@@ -121,29 +167,39 @@ public final class AppearanceService {
 		}
 		boolean slim = p.slim();
 		String cape = p.cape;
+		int gen = generation;
+		java.util.UUID account = mc.getUser().getProfileId();
 		dev.skinset.core.Net.run(() -> {
 			try {
 				String skin = PresetStore.hash(png) + (slim ? ":slim" : ":wide");
+				boolean capeChange = cape != null && (cape.startsWith("mojang:") || SkinPreset.NO_CAPE.equals(cape));
+				if (!skin.equals(skinSent) || capeChange) {
+					SessionRefresh.arm(account); // what the account shows now, to tell when the new look is there
+				} else {
+					SessionRefresh.disarm();
+				}
 				if (!skin.equals(skinSent)) {
 					SkinUploader.upload(token, slim, png);
-					skinSent = skin;
+					if (gen == generation) {
+						skinSent = skin;
+					}
 				}
 				if (cape != null && (cape.startsWith("mojang:") || SkinPreset.NO_CAPE.equals(cape))) {
 					CapeApi.setActive(token, cape.startsWith("mojang:") ? cape.substring(7) : null);
 				}
-				finish(p, null);
+				finish(p, gen, null);
 			} catch (SkinException e) {
-				finish(p, e);
+				finish(p, gen, e);
 			} catch (Exception e) {
-				finish(p, new SkinException("skinset.error.io", e));
+				finish(p, gen, new SkinException("skinset.error.io", e));
 			}
 		});
 	}
 
-	private static void finish(SkinPreset p, SkinException error) {
+	private static void finish(SkinPreset p, int gen, SkinException error) {
 		Minecraft.getInstance().execute(() -> {
 			working = false;
-			if (pending != p) {
+			if (pending != p || gen != generation) {
 				return; // a newer choice replaced this one while it was in flight; it syncs next
 			}
 			if (error == null) {
@@ -152,7 +208,7 @@ public final class AppearanceService {
 				PresetStore.get().setAppliedId(p.id);
 				s.save();
 				status = Component.translatable("skinset.applied", p.name).withStyle(ChatFormatting.GREEN);
-				LookSharing.applied();
+				SyncNotice.applied();
 				return;
 			}
 			String key = error.key();

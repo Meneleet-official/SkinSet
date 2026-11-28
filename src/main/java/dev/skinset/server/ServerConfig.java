@@ -16,6 +16,13 @@ public final class ServerConfig {
 	public boolean enabled = true;
 	/** A player can change what others see at most this often. */
 	public int minIntervalSeconds = 3;
+	/**
+	 * After a SkinSet player applied a new skin, fetch their profile from Mojang and show the skin to players without
+	 * the mod too. Only on a dedicated server or a LAN world with Mojang accounts (online mode).
+	 */
+	public boolean refreshFromMojang = true;
+	/** A player can tell the server they applied a new skin at most this often (at least 1). */
+	public int appliedCooldownSeconds = 4;
 
 	public static ServerConfig load(Path configDir) {
 		Path file = configDir.resolve("skinset-server.json");
@@ -32,7 +39,8 @@ public final class ServerConfig {
 		} catch (IOException | RuntimeException e) {
 			org.slf4j.LoggerFactory.getLogger("skinset").warn("Could not read {}, using the defaults: {}", file, e.toString());
 		}
-		config.minIntervalSeconds = Math.max(0, Math.min(config.minIntervalSeconds, 3600));
+		config.minIntervalSeconds = Math.max(1, Math.min(config.minIntervalSeconds, 3600));
+		config.appliedCooldownSeconds = Math.max(1, Math.min(config.appliedCooldownSeconds, 3600));
 		return config;
 	}
 }

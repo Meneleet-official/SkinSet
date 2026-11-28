@@ -2,112 +2,116 @@ package dev.skinset.paper;
 
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
+import dev.skinset.protocol.Frames;
+import dev.skinset.protocol.Frames.Outcome;
+import dev.skinset.protocol.Protocol;
+import dev.skinset.refresh.HttpSessionFetcher;
+import dev.skinset.refresh.MojangGate;
+import dev.skinset.refresh.RefreshService;
+import dev.skinset.refresh.SessionProfile;
+import dev.skinset.refresh.Textures;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
-import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * After a SkinSet player has applied a new skin to their Mojang account, shows it to everyone (also players without the
- * mod): asks Mojang's session server for the player's signed profile until it carries something new, then swaps it in
- * and lets Paper tell the other players. Only asked for by the player's own SkinSet client, at most once in a while.
+ * mod): a thin adapter that gives the shared {@link RefreshService} Paper's scheduler and players. The service asks
+ * Mojang's session server (through one gate for the whole server) until it shows another skin than the player wears
+ * here, then {@code setPlayerProfile} swaps it in; Paper hides and shows the player again to everyone, no relog. Only
+ * asked for by the player's own SkinSet client (the relay lets that happen once in 15 seconds).
+ * <p>
+ * Vanilla clients only draw another player's skin from a textures property signed by Mojang, so the picture SkinSet
+ * players send each other cannot be shown to players without the mod: this has to wait for Mojang.
  */
 final class MojangRefresh {
-	/** Seconds to wait before each try: Mojang's session server keeps an old answer for a short while (first one soon). */
-	private static final int[] WAIT_SECONDS = {3, 7, 15, 30, 60, 120};
-	private static final long COOLDOWN_MILLIS = 30_000;
-
 	private final SkinSetPlugin plugin;
-	private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
-			.followRedirects(HttpClient.Redirect.NEVER).build();
-	private final Set<UUID> running = ConcurrentHashMap.newKeySet();
-	private final Map<UUID, Long> lastRequest = new ConcurrentHashMap<>();
+	private final RefreshService service;
 
 	MojangRefresh(SkinSetPlugin plugin) {
 		this.plugin = plugin;
+		this.service = new RefreshService(new RefreshService.Scheduler() {
+			@Override
+			public void later(Runnable task, long millis) {
+				if (plugin.isEnabled()) {
+					Bukkit.getScheduler().runTaskLaterAsynchronously(plugin, task, Math.max(1, millis / 50));
+				}
+			}
+
+			@Override
+			public void main(Runnable task) {
+				if (plugin.isEnabled()) {
+					Bukkit.getScheduler().runTask(plugin, task);
+				}
+			}
+		}, new HttpSessionFetcher("SkinSet-Paper/" + plugin.getPluginMeta().getVersion()
+				+ " (https://github.com/Meneleet-official/SkinSet)"), new MojangGate(), System::currentTimeMillis,
+				new RefreshService.Applier() {
+					@Override
+					public Textures current(UUID id) {
+						Player player = Bukkit.getPlayer(id);
+						return player == null ? Textures.NONE : shown(player);
+					}
+
+					@Override
+					public boolean online(UUID id) {
+						return Bukkit.getPlayer(id) != null;
+					}
+
+					@Override
+					public void apply(UUID id, SessionProfile fresh) {
+						Player player = Bukkit.getPlayer(id);
+						if (player == null) {
+							return;
+						}
+						PlayerProfile profile = player.getPlayerProfile();
+						profile.setProperty(new ProfileProperty("textures", fresh.value(), fresh.signature()));
+						// Paper hides the player from everyone, swaps the profile in, then shows them again (and respawns
+						// them for their own client), so every client loads the new skin. No relog needed.
+						RidingRestore.State riding = RidingRestore.State.of(player);
+						player.setPlayerProfile(profile);
+						RidingRestore.restore(plugin, player, riding);
+						plugin.getLogger().fine("Showing the new skin of " + player.getName() + " to everyone");
+					}
+				}, (id, outcome) -> tell(plugin, id, outcome));
 	}
 
 	/** Main thread. The player says they applied a new skin. */
 	void request(UUID id) {
-		// An offline-mode server has its own ids: asking Mojang about one would show someone else's skin.
-		if (!Bukkit.getOnlineMode()) {
-			return;
-		}
-		Player player = Bukkit.getPlayer(id);
-		if (player == null || !running.add(id)) {
-			return;
-		}
-		long now = System.currentTimeMillis();
-		Long last = lastRequest.put(id, now);
-		if (last != null && now - last < COOLDOWN_MILLIS) {
-			running.remove(id);
-			return;
-		}
-		attempt(id, currentValue(player), 0);
+		service.request(id);
+	}
+
+	/** Main thread. The player sent their signed textures: used when Mojang's signature and the owner check out. */
+	void offerSigned(UUID id, SessionProfile profile) {
+		service.offerSigned(id, profile);
+	}
+
+	/** Main thread. The refresh is not done on this server (switched off, or another plugin owns the skins): tell the player. */
+	void disabled(UUID id) {
+		tell(plugin, id, Outcome.DISABLED);
 	}
 
 	void forget(UUID id) {
-		lastRequest.remove(id);
-		running.remove(id);
+		service.forget(id);
 	}
 
-	private static String currentValue(Player player) {
+	/** Main thread. The end of a poll goes to the player's SkinSet client, which tells them in the game. */
+	private static void tell(SkinSetPlugin plugin, UUID id, Outcome outcome) {
+		Player player = Bukkit.getPlayer(id);
+		if (player != null) {
+			player.sendPluginMessage(plugin, Protocol.CHANNEL, Frames.refresh(outcome));
+		}
+	}
+
+	/** What the player wears on this server now. */
+	private static Textures shown(Player player) {
 		for (ProfileProperty property : player.getPlayerProfile().getProperties()) {
 			if ("textures".equals(property.getName())) {
-				return property.getValue();
+				Textures textures = Textures.decode(property.getValue());
+				return textures == null ? Textures.NONE : textures;
 			}
 		}
-		return "";
-	}
-
-	private void attempt(UUID id, String before, int number) {
-		if (number >= WAIT_SECONDS.length) {
-			running.remove(id);
-			plugin.getLogger().fine("Mojang still has the old skin for " + id + "; giving up");
-			return;
-		}
-		Bukkit.getScheduler().runTaskLaterAsynchronously(plugin, () -> {
-			SessionProfile fresh = fetch(id);
-			if (fresh == null || fresh.value().equals(before)) {
-				Bukkit.getScheduler().runTask(plugin, () -> attempt(id, before, number + 1));
-				return;
-			}
-			Bukkit.getScheduler().runTask(plugin, () -> {
-				running.remove(id);
-				Player player = Bukkit.getPlayer(id);
-				if (player != null) {
-					PlayerProfile profile = player.getPlayerProfile();
-					profile.setProperty(new ProfileProperty("textures", fresh.value(), fresh.signature()));
-					player.setPlayerProfile(profile);
-				}
-			});
-		}, WAIT_SECONDS[number] * 20L);
-	}
-
-	/** Async. Null when Mojang does not answer with a profile (rate limit, outage): the next try goes on. */
-	private SessionProfile fetch(UUID id) {
-		try {
-			HttpRequest request = HttpRequest.newBuilder(URI.create("https://sessionserver.mojang.com/session/minecraft/profile/"
-							+ id.toString().replace("-", "") + "?unsigned=false"))
-					.timeout(Duration.ofSeconds(15))
-					.header("User-Agent", "SkinSet-Paper/" + plugin.getPluginMeta().getVersion()
-							+ " (https://github.com/Meneleet-official/SkinSet)")
-					.GET().build();
-			HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
-			return response.statusCode() == 200 ? SessionProfile.parse(response.body()) : null;
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-			return null;
-		} catch (Exception e) {
-			return null;
-		}
+		return Textures.NONE;
 	}
 }

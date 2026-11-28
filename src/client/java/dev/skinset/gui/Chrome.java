@@ -34,8 +34,11 @@ final class Chrome {
 
 	/** Width of the left "stage" with the big preview. */
 	static int stageWidth(Screen s) {
-		return Math.max(140, Math.min(230, s.width * 32 / 100));
+		return Math.max(140, Math.min(300, s.width * 30 / 100));
 	}
+
+	/** The tallest the big preview gets: it grows with the window, to this. */
+	static final int PREVIEW_MAX = 280;
 
 	/** Bars and cards. {@code panelX} is where the library card starts; 0 means one full-width card. */
 	static void drawFrame(GuiGraphicsExtractor g, Screen s, int panelX) {
@@ -51,7 +54,16 @@ final class Chrome {
 		} else {
 			Ui.panel(g, 4, top + 4, s.width - 8, bottom - top - 8);
 		}
-		drawTitle(g, net.minecraft.client.Minecraft.getInstance().font);
+		if (titleHiddenOn != s) {
+			drawTitle(g, net.minecraft.client.Minecraft.getInstance().font);
+		}
+	}
+
+	/** The screen whose top bar is too narrow for the word mark (its tabs start at the edge instead), see TabBar. */
+	private static Screen titleHiddenOn;
+
+	static void hideTitle(Screen s, boolean hide) {
+		titleHiddenOn = hide ? s : null;
 	}
 
 	/** The SkinSet word mark at the left of the top bar; returns the x where tabs may start. */
@@ -79,27 +91,59 @@ final class Chrome {
 	 * centred. On a narrow window every button gives up the same share, so the two groups never overlap.
 	 */
 	static void footer(Screen s, Font font, List<Button> left, List<Button> right) {
+		footer(s, font, left, right, 0);
+	}
+
+	/** The same, keeping {@code reserve} pixels free left of the right group (for a small button the screen puts there itself). */
+	static void footer(Screen s, Font font, List<Button> left, List<Button> right, int reserve) {
 		int y = footerTop(s) + (FOOTER - 20) / 2;
-		int count = left.size() + right.size();
-		int natural = 0;
-		for (Button b : left) {
-			natural += buttonWidth(font, b.getMessage());
+		List<Button> all = new java.util.ArrayList<>(left);
+		all.addAll(right);
+		int count = all.size();
+		int[] width = new int[count];
+		int sum = 0;
+		for (int i = 0; i < count; i++) {
+			width[i] = buttonWidth(font, all.get(i).getMessage());
+			sum += width[i];
 		}
-		for (Button b : right) {
-			natural += buttonWidth(font, b.getMessage());
+		// A narrow window (320 px with five buttons): the widest buttons give up pixels first, so a short "Save" keeps its
+		// whole word while a long label is cut; a cut label is still said in full under the mouse.
+		int available = s.width - 2 * PAD - 4 * Math.max(0, count - 1) - 8 - reserve;
+		while (count > 0 && sum > available) {
+			int widest = 0;
+			for (int i = 1; i < count; i++) {
+				if (width[i] > width[widest]) {
+					widest = i;
+				}
+			}
+			if (width[widest] <= 30) {
+				break;
+			}
+			int next = 30; // down to the next widest at most, so the buttons end up the same width before any is cut further
+			for (int i = 0; i < count; i++) {
+				if (i != widest && width[i] < width[widest]) {
+					next = Math.max(next, width[i]);
+				}
+			}
+			int cut = Math.max(1, Math.min(width[widest] - next, sum - available));
+			width[widest] -= cut;
+			sum -= cut;
 		}
-		int available = s.width - 2 * PAD - 4 * Math.max(0, count - 1) - 8;
-		int shrink = count > 0 && natural > available ? (natural - available + count - 1) / count : 0;
+		for (int i = 0; i < count; i++) {
+			Button b = all.get(i);
+			b.setWidth(width[i]);
+			if (width[i] < font.width(b.getMessage()) + 8) {
+				b.setTooltip(net.minecraft.client.gui.components.Tooltip.create(b.getMessage()));
+			}
+		}
 		int x = PAD;
 		for (Button b : left) {
-			b.setWidth(Math.max(30, buttonWidth(font, b.getMessage()) - shrink));
 			b.setPosition(x, y);
 			x += b.getWidth() + 4;
 		}
 		int rx = s.width - PAD;
 		for (int i = right.size() - 1; i >= 0; i--) {
 			Button b = right.get(i);
-			b.setWidth(Math.max(30, buttonWidth(font, b.getMessage()) - shrink));
 			rx -= b.getWidth();
 			b.setPosition(rx, y);
 			rx -= 4;
@@ -108,11 +152,19 @@ final class Chrome {
 
 	/** The how-to line in the bottom bar: left-aligned between the buttons, on two lines when it does not fit on one. */
 	static void hint(GuiGraphicsExtractor g, Font font, Screen s, Component text, int left, int right) {
+		hint(g, font, s, text, left, right, Ui.DIM);
+	}
+
+	/** The same in another colour (a message that should be read, not a how-to). A colour in the text itself wins. */
+	static void hint(GuiGraphicsExtractor g, Font font, Screen s, Component text, int left, int right, int color) {
+		if (right - left < 40) {
+			return; // no room between the buttons: a word or two would only be noise
+		}
 		var lines = font.split(text, Math.max(20, right - left));
 		int n = Math.min(2, lines.size());
 		int y = footerTop(s) + (FOOTER - n * 10 + 2) / 2;
 		for (int i = 0; i < n; i++) {
-			g.text(font, lines.get(i), left, y + i * 10, Ui.DIM, false);
+			g.text(font, lines.get(i), left, y + i * 10, color, false);
 		}
 	}
 
@@ -129,5 +181,27 @@ final class Chrome {
 	/** Word-wrapped, centred text; returns the y below the last line. */
 	static int centeredWrapped(GuiGraphicsExtractor g, Font font, Component text, int cx, int y, int width, int color, int maxLines) {
 		return Ui.wrapped(g, font, text, cx, y, width, color, maxLines);
+	}
+
+	/** Width of the search box in the top bar. */
+	private static final int SEARCH_W = 150;
+	/** The narrowest the search box gets: the tabs give up their names (see TabBar) before it goes below this. */
+	static final int SEARCH_MIN = 60;
+
+	/**
+	 * The search box every screen with a list has in the top bar: right of the tabs, one fixed size wide enough to read
+	 * its hint (the short one when the long one does not fit), clear of the tabs and of the edge, with the glass in front.
+	 */
+	static Ui.FlatEditBox searchBox(Screen screen, Font font, int tabsEnd, Component fullHint, int maxLength) {
+		int right = screen.width - PAD;
+		int room = right - tabsEnd - 12;
+		// Never wider than the room right of the tabs, so it never lies over them; with no room at all it is not shown.
+		int w = Math.max(0, Math.min(Math.max(SEARCH_W, font.width(fullHint) + 24), room));
+		Ui.FlatEditBox box = new Ui.FlatEditBox(font, right - w, 5, w, 18, fullHint).searchIcon();
+		box.visible = w >= 24;
+		Component hint = font.width(fullHint) <= w - 22 ? fullHint : Component.translatable("gui.recipebook.search_hint"); // vanilla's "Search...", translated everywhere
+		box.setHint(hint.copy().withStyle(net.minecraft.ChatFormatting.DARK_GRAY));
+		box.setMaxLength(maxLength);
+		return box;
 	}
 }

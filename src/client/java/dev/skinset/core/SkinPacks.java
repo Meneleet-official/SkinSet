@@ -61,26 +61,36 @@ public final class SkinPacks {
 		Set<String> used = new HashSet<>();
 		JsonObject lang = new JsonObject();
 		lang.addProperty("nclskins." + pack + ".name", name);
-		try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
-			put(out, "pack.mcmeta", ("{\"pack\":{\"description\":" + GSON.toJson(name + " (SkinSet)") + ",\"min_format\":"
-					+ SharedConstants.RESOURCE_PACK_FORMAT_MAJOR + ",\"max_format\":999}}").getBytes(StandardCharsets.UTF_8));
-			for (SkinPreset p : looks) {
-				String id = slug(p.name, "skin");
-				String unique = id;
-				for (int n = 2; !used.add(unique); n++) {
-					unique = id + "-" + n;
+		Path tmp = Files.createTempFile(dir, pack, ".tmp"); // a failed export never leaves a half-written pack in place of the old one
+		try {
+			try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(tmp))) {
+				put(out, "pack.mcmeta", ("{\"pack\":{\"description\":" + GSON.toJson(name + " (SkinSet)") + ",\"min_format\":"
+						+ SharedConstants.RESOURCE_PACK_FORMAT_MAJOR + ",\"max_format\":999}}").getBytes(StandardCharsets.UTF_8));
+				for (SkinPreset p : looks) {
+					String id = slug(p.name, "skin");
+					String unique = id;
+					for (int n = 2; !used.add(unique); n++) {
+						unique = id + "-" + n;
+					}
+					names.put(unique, p.name);
+					lang.addProperty("nclskins." + pack + ".skin." + unique + ".name", p.name);
+					String rel = relativeFolder(p.folder, root);
+					if (rel != null) {
+						lang.addProperty("skinset." + pack + ".skin." + unique + ".folder", rel);
+					}
+					put(out, "assets/" + pack + "/textures/entity/player/" + (p.slim() ? "slim" : "wide") + "/" + unique + ".png", store.read(p));
 				}
-				names.put(unique, p.name);
-				lang.addProperty("nclskins." + pack + ".skin." + unique + ".name", p.name);
-				String rel = relativeFolder(p.folder, root);
-				if (rel != null) {
-					lang.addProperty("skinset." + pack + ".skin." + unique + ".folder", rel);
-				}
-				put(out, "assets/" + pack + "/textures/entity/player/" + (p.slim() ? "slim" : "wide") + "/" + unique + ".png", store.read(p));
+				byte[] json = GSON.toJson(lang).getBytes(StandardCharsets.UTF_8);
+				put(out, "assets/" + pack + "/lang/en_us.json", json);
+				put(out, "assets/" + pack + "/lang/ru_ru.json", json);
 			}
-			byte[] json = GSON.toJson(lang).getBytes(StandardCharsets.UTF_8);
-			put(out, "assets/" + pack + "/lang/en_us.json", json);
-			put(out, "assets/" + pack + "/lang/ru_ru.json", json);
+			try {
+				Files.move(tmp, zip, java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			} catch (java.nio.file.AtomicMoveNotSupportedException e) {
+				Files.move(tmp, zip, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			}
+		} finally {
+			Files.deleteIfExists(tmp);
 		}
 		return zip;
 	}

@@ -40,6 +40,8 @@ class ProtocolTest {
 	private static final class Client implements Relay.Peer {
 		final UUID id;
 		final List<byte[]> got = new ArrayList<>();
+		/** CAPS frames (the answer to HELLO) are kept apart so the looks a test counts are only looks. */
+		final List<byte[]> caps = new ArrayList<>();
 
 		Client(UUID id) {
 			this.id = id;
@@ -52,7 +54,7 @@ class ProtocolTest {
 
 		@Override
 		public void send(byte[] frame) {
-			got.add(frame);
+			(frame[1] == 7 ? caps : got).add(frame);
 		}
 	}
 
@@ -207,6 +209,7 @@ class ProtocolTest {
 	@Test
 	void appliedReachesTheServerOnceInAWhile() throws Exception {
 		Relay relay = new Relay(true, 0);
+		relay.configure(15_000); // the old cooldown, to keep the times below readable
 		List<UUID> asked = new ArrayList<>();
 		relay.onApplied(asked::add);
 		Client a = new Client(UUID.randomUUID());
@@ -216,6 +219,27 @@ class ProtocolTest {
 		assertEquals(Relay.Result.OK, relay.handle(a, Frames.applied(), 20_000));
 		assertEquals(List.of(a.id, a.id), asked);
 		assertThrows(Frames.BadFrame.class, () -> Frames.fromServer(Frames.applied()));
+	}
+
+	@Test
+	void appliedIsHeardWithSharingOff() throws Exception {
+		Relay relay = new Relay(false, 0);
+		relay.configure(15_000); // the old cooldown, to keep the times below readable
+		List<UUID> asked = new ArrayList<>();
+		relay.onApplied(asked::add);
+		Client a = new Client(UUID.randomUUID());
+		Client b = new Client(UUID.randomUUID());
+		relay.join(a);
+		relay.join(b);
+		// Behaviour changed on purpose: HELLO is answered with CAPS even with sharing off (and nothing else is done).
+		assertEquals(Relay.Result.OK, relay.handle(b, Frames.hello(), 0));
+		assertEquals(Frames.Caps.class, Frames.fromServer(b.caps.get(0)).getClass());
+		assertEquals(Relay.Result.IGNORED, relay.handle(a, Frames.share(look(22, false)), 0));
+		assertEquals(Relay.Result.OK, relay.handle(a, Frames.applied(), 1_000));
+		assertEquals(Relay.Result.RATE_LIMITED, relay.handle(a, Frames.applied(), 5_000));
+		assertEquals(List.of(a.id), asked);
+		assertEquals(0, relay.sharing());
+		assertTrue(b.got.isEmpty());
 	}
 
 	@Test

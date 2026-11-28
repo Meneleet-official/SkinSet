@@ -2,6 +2,7 @@
 
 # Players with the SkinSet mod see each other's looks (skin, model, small cape) at once, through this server.
 # Only players who have the mod send or receive anything; everyone else is left alone.
+# Off: nothing is passed on, but refresh-from-mojang below still works.
 share-looks: true
 
 # A player can change what others see at most this often (seconds).
@@ -9,5 +10,21 @@ min-interval-seconds: 3
 
 # After a SkinSet player has applied a new skin to their Mojang account, fetch their profile from Mojang and show the new
 # skin to everyone (also players without the mod), without waiting for them to rejoin.
-# Online-mode servers only: on an offline-mode server the ids are not Mojang's, so this is never used there.
+# Players with the mod see the new skin at once anyway. Players without it see it as soon as Mojang hands out the new
+# profile: Mojang keeps its answer for about a minute, so usually within a few seconds to a little over a minute. The
+# server asks at most about a dozen times over three and a half minutes per change, and only when the player's own
+# SkinSet client says it applied a skin (see applied-cooldown-seconds); this works even with share-looks off.
+# A SkinSet client also sends the signed skin it got from Mojang straight away; the server checks Mojang's signature and
+# that it belongs to that player, and then shows it at once without asking Mojang at all (asking stays as the fallback).
+# Only for players with a Mojang account id: online-mode servers, and servers behind a proxy (Velocity, BungeeCord) that
+# forwards Mojang's ids. An offline-mode server makes its own ids, so it is never used there: vanilla clients only draw
+# another player's skin when Mojang has signed it, so a skin cannot be shown to them without Mojang.
 refresh-from-mojang: true
+
+# A player can tell the server they applied a new skin at most this often (seconds, at least 1).
+applied-cooldown-seconds: 4
+
+# SkinsRestorer also swaps the skins of players. With skip (the default) SkinSet leaves the skins to it: it never
+# replaces a player's profile while SkinsRestorer is installed, and players are told only SkinSet players see the new skin.
+# With override SkinSet replaces the profile after Mojang hands out the new skin, whatever SkinsRestorer set.
+skinsrestorer: skip

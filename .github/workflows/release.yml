@@ -1,0 +1,160 @@
+# Release by tag: builds the four jars, checks them, writes SHA256SUMS.txt, creates the GitHub Release and, when the
+# secret exists (in the `release` environment), publishes the jars on Modrinth. Only commits on main can be released. Push a tag like v1.0.0 (the version in gradle.properties must start
+# with the tag's number: tag v1.0.0 <-> version 1.0.0+mc26.3).
+
+name: release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: checkout repository (full history)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: tag commit is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_SHA is not on main: refusing to release it"; exit 1; }
+      - name: validate gradle wrapper
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+      - name: setup jdk
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+      - name: setup gradle (cache)
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+      - name: tag matches the version in gradle.properties
+        id: meta
+        run: |
+          lines=$(sed -n 's/^version=//p' gradle.properties | tr -d '\r')
+          test "$(printf '%s\n' "$lines" | wc -l)" -eq 1 || { echo "::error::gradle.properties must have exactly one version= line"; exit 1; }
+          version="$lines"
+          case "$version" in
+            ''|*[!0-9A-Za-z.+-]*) echo "::error::odd version $version"; exit 1 ;;
+          esac
+          tag="${GITHUB_REF_NAME#v}"
+          case "$version" in
+            "$tag"|"$tag"+*|"$tag"-*) ;;
+            *) echo "::error::tag $GITHUB_REF_NAME does not match version $version"; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: make gradle wrapper executable
+        run: chmod +x ./gradlew
+      - name: build (Fabric, Paper, Velocity; tests included)
+        run: ./gradlew build
+      - name: build (NeoForge)
+        run: ./gradlew -p neoforge build
+      - name: check the four jars
+        run: bash scripts/check_jars.sh
+      - name: collect jars and checksums
+        run: |
+          mkdir dist
+          cp build/libs/skinset-fabric-*[0-9].jar paper/build/libs/skinset-paper-*[0-9].jar \
+             velocity/build/libs/skinset-velocity-*[0-9].jar neoforge/build/libs/skinset-neoforge-*[0-9].jar dist/
+          test "$(ls dist/*.jar | wc -l)" -eq 4
+          (cd dist && sha256sum *.jar > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: release notes from CHANGELOG.md
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          awk -v t="$tag" '
+            { sub(/\r$/, "") }
+            /^## / { if (on) exit; if ($0 == "## " t) { on = 1; next } }
+            on { print }
+          ' CHANGELOG.md > dist/notes.md
+          test -s dist/notes.md || { echo "::error::no section for $tag in CHANGELOG.md"; exit 1; }
+      - name: keep dist
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist
+          path: dist/
+
+  github-release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: tag commit is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          case "$status" in
+            identical|behind) ;;
+            *) echo "::error::$GITHUB_SHA is not on main (compare status: $status)"; exit 1 ;;
+          esac
+      - name: fetch dist
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: dist
+          path: dist
+      - name: create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/*.jar dist/SHA256SUMS.txt \
+            --title "SkinSet $GITHUB_REF_NAME" --notes-file dist/notes.md $prerelease
+
+  modrinth:
+    # Runs only when the repository has the MODRINTH_TOKEN secret and the MODRINTH_PROJECT_ID variable.
+    needs: [build, github-release]
+    runs-on: ubuntu-24.04
+    # The secret MODRINTH_TOKEN lives in this environment (set required reviewers on it if you want a manual gate).
+    environment: release
+    env:
+      MODRINTH_PROJECT_ID: ${{ vars.MODRINTH_PROJECT_ID }}
+    steps:
+      - name: tag commit is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          case "$status" in
+            identical|behind) ;;
+            *) echo "::error::$GITHUB_SHA is not on main (compare status: $status)"; exit 1 ;;
+          esac
+      - name: fetch dist
+        if: env.MODRINTH_PROJECT_ID != ''
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: dist
+          path: dist
+      - name: publish on Modrinth (one version per loader, game version 26.3)
+        if: env.MODRINTH_PROJECT_ID != ''
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "$MODRINTH_TOKEN" ]; then echo "::notice::no MODRINTH_TOKEN secret: not publishing on Modrinth"; exit 0; fi
+          changelog=$(jq -Rs . < dist/notes.md)
+          channel=release
+          case "$VERSION" in *-*) channel=beta ;; esac
+          for loader in fabric neoforge paper velocity; do
+            file=$(ls dist/skinset-$loader-*.jar)
+            data=$(jq -n --arg v "$VERSION" --arg l "$loader" --arg p "$MODRINTH_PROJECT_ID" --arg c "$channel" \
+              --argjson log "$changelog" --arg f "$(basename "$file")" \
+              '{name: ("SkinSet " + $v + " (" + $l + ")"), version_number: ($v + "-" + $l), changelog: $log,
+                dependencies: (if $l == "fabric" then [{project_id: "P7dR8mSH", dependency_type: "required"}] else [] end),
+                game_versions: ["26.3"], version_type: $c, loaders: [$l], featured: true,
+                project_id: $p, file_parts: ["file"], primary_file: "file"}')
+            curl --fail-with-body -sS -X POST https://api.modrinth.com/v2/version \
+              -H "Authorization: $MODRINTH_TOKEN" \
+              -H "User-Agent: skinset-release-workflow" \
+              -F "data=$data" -F "file=@$file"
+            echo
+          done

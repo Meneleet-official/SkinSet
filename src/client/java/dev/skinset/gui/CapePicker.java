@@ -75,19 +75,21 @@ final class CapePicker extends AbstractWidget {
 			if (hover) {
 				hovered = c.label();
 			}
-			g.fill(x, y, x + CARD_W, y + CARD_H, isSelected ? Ui.selected() : hover ? Ui.HOVER : Ui.CONTROL);
-			if (isSelected) {
-				g.outline(x, y, CARD_W, CARD_H, Ui.accent());
-			}
+			CardGrid.drawCardBase(g, x, y, CARD_W, CARD_H, hover);
+			CardGrid.drawStates(g, x, y, CARD_W, CARD_H, isSelected, false, false, false, hover);
 			CapeTextures.Tex t = CapeChoices.texture(c.ref());
 			if (t != null) {
 				int k = Math.max(1, t.width() / 64);
 				// Front face of the cape: 10x16 at (1,1) in a 64x32 layout.
 				g.blit(RenderPipelines.GUI_TEXTURED, t.id(), x + 4, y + 5, k, k, 30, 48, 10 * k, 16 * k, t.width(), t.height());
 			} else {
-				String mark = c.ref() == null ? "=" : SkinPreset.NO_CAPE.equals(c.ref()) ? "✕" : "…";
 				g.outline(x + 4, y + 5, 30, 48, 0x40FFFFFF);
-				g.text(font, mark, x + (CARD_W - font.width(mark)) / 2, y + CARD_H / 2 - 4, Ui.MUTED, false);
+				if (SkinPreset.NO_CAPE.equals(c.ref())) {
+					Icon.CROSS.draw(g, x + (CARD_W - Icon.CROSS.w) / 2, y + CARD_H / 2 - 4, 0xFFFFFFFF);
+				} else {
+					String mark = c.ref() == null ? "=" : "…";
+					g.text(font, mark, x + (CARD_W - font.width(mark)) / 2, y + CARD_H / 2 - 4, Ui.MUTED, false);
+				}
 			}
 		}
 		Component label = hovered != null ? hovered : CapeChoices.label(selected.get());

@@ -17,7 +17,24 @@ public final class CapeTextures {
 
 	private static final Map<String, Tex> REGISTERED = new HashMap<>();
 
+	/** Keys whose picture could not be decoded: not tried again every frame, until {@link #clearFailures()} (a resource reload). */
+	private static final java.util.Set<String> FAILED = new java.util.HashSet<>();
+
 	private CapeTextures() {
+	}
+
+	/** Did decoding this cape fail already? */
+	public static boolean failed(String key) {
+		return FAILED.contains(key);
+	}
+
+	public static void markFailed(String key) {
+		FAILED.add(key);
+	}
+
+	/** After a resource reload: a cape that was unreadable may be readable now. */
+	public static void clearFailures() {
+		FAILED.clear();
 	}
 
 	/** Already registered texture for this key, or null. Cheap; no I/O. */

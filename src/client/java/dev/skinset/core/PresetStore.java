@@ -33,7 +33,10 @@ public final class PresetStore {
 	private final List<SkinPreset> unavailable = new ArrayList<>();
 	/** The index exists but cannot be read at the moment (locked, a drive gone): nothing may be written over it until it can. */
 	private boolean blocked;
-	private boolean writeFailed;
+	/** The index (or a look's picture) did not reach the disk. */
+	private boolean indexWriteFailed;
+	/** One of the small files (folders, order, layout, state) did not reach the disk. */
+	private boolean smallWriteFailed;
 	private int recovered;
 	private Path foldersFile;
 	private Path stateFile;
@@ -45,6 +48,23 @@ public final class PresetStore {
 	private static final class State {
 		String applied;
 		String selected;
+		/** The look worn before the one that is worn now, for "back to the previous look". */
+		String previous;
+		/** When each look was last put on by this account: look id to epoch milliseconds. */
+		java.util.Map<String, Long> worn;
+		/** The look whose picture changed (its file was saved) after it went to the account, so the account has an older one. */
+		String stale;
+	}
+
+	/** How many "last worn" times an account keeps; the oldest go first. */
+	private static final int WORN_KEPT = 64;
+
+	/** Copies the account's "last worn" times onto the looks that are loaded. */
+	private void applyWorn() {
+		for (SkinPreset p : presets) {
+			Long at = state.worn == null ? null : state.worn.get(p.id);
+			p.lastWorn = at == null ? 0 : at;
+		}
 	}
 
 	private static final class Mode {
@@ -152,9 +172,28 @@ public final class PresetStore {
 	 * of folders and looks becomes the common order.
 	 */
 	private void mergeAccounts(Path own) {
+		try (SafeFiles.Held lock = lockIndex()) {
+			if (lock == null) {
+				Log.LOG.warn("The skin library is locked by another game; bringing the accounts together without it");
+			}
+			mergeAccountsLocked(own);
+		}
+	}
+
+	private void mergeAccountsLocked(Path own) {
 		Path accounts = base.resolve("accounts");
 		if (!Files.isDirectory(accounts)) {
 			return;
+		}
+		Path backup = SafeFiles.backupOf(index);
+		if (!Files.isRegularFile(index) && Files.isRegularFile(backup)) {
+			// The index went missing but its backup is there: start from the backup, never from nothing over it.
+			try {
+				Files.copy(backup, index);
+			} catch (IOException e) {
+				Log.LOG.warn("Could not bring back the skin library from its backup", e);
+				return;
+			}
 		}
 		boolean created = !Files.isRegularFile(index);
 		try (var dirs = Files.list(accounts)) {
@@ -164,7 +203,7 @@ public final class PresetStore {
 				if (read == null) {
 					return; // loading it deals with a damaged index; nothing is written over it here
 				}
-				read.stream().filter(p -> p != null && p.id != null).forEach(merged::add);
+				read.stream().filter(p -> p != null && validId(p.id)).forEach(merged::add);
 			}
 			java.util.Set<String> pictures = new java.util.HashSet<>();
 			java.util.Set<String> ids = new java.util.HashSet<>();
@@ -193,7 +232,7 @@ public final class PresetStore {
 					continue;
 				}
 				for (SkinPreset p : theirs) {
-					Path png = p == null || p.id == null ? null : dir.resolve("skins").resolve(p.id + ".png");
+					Path png = p == null || !validId(p.id) ? null : dir.resolve("skins").resolve(p.id + ".png");
 					if (png == null || !Files.isRegularFile(png) || !pictures.add(hash(Files.readAllBytes(png)))) {
 						continue;
 					}
@@ -206,7 +245,7 @@ public final class PresetStore {
 				}
 				readFolders(dir.resolve("folders.json"), folders);
 			}
-			if (merged.size() > before || !Files.isRegularFile(index)) {
+			if (!merged.isEmpty() && (merged.size() > before || !Files.isRegularFile(index))) {
 				SafeFiles.writeKeepingBackup(index, GSON.toJson(merged));
 				SafeFiles.write(foldersFile, GSON.toJson(new ArrayList<>(folders)));
 				if (created) {
@@ -274,6 +313,7 @@ public final class PresetStore {
 		} catch (Exception e) {
 			Log.LOG.warn("Could not read {}", stateFile.getFileName(), e);
 		}
+		applyWorn();
 	}
 
 	private void saveState() {
@@ -283,21 +323,25 @@ public final class PresetStore {
 	/** Writes one of the library's small files; a failure is logged and shown through {@link #writeFailed()}. */
 	private void write(Path file, Object value) {
 		if (blocked) {
-			writeFailed = true;
+			smallWriteFailed = true;
 			return;
 		}
 		try {
 			SafeFiles.write(file, GSON.toJson(value));
-			writeFailed = false;
+			smallWriteFailed = false;
 		} catch (IOException e) {
-			writeFailed = true;
+			smallWriteFailed = true;
 			Log.LOG.warn("Could not save {}", file.getFileName(), e);
 		}
 	}
 
 	/** Did the last change fail to reach the disk (or could the library not be read, so that nothing may be written)? */
 	public boolean writeFailed() {
-		return writeFailed || blocked;
+		return indexWriteFailed || smallWriteFailed || blocked;
+	}
+
+	private static boolean validId(String id) {
+		return LibraryPaths.validId(id);
 	}
 
 	/** How many looks were brought back from a damaged library since the last call; 0 almost always. */
@@ -317,6 +361,62 @@ public final class PresetStore {
 			state.applied = id;
 			saveState();
 		}
+	}
+
+	/** The look the account has an older picture of than SkinSet shows, or null. Kept across restarts. */
+	public String staleId() {
+		return state.stale;
+	}
+
+	public void setStaleId(String id) {
+		if (!java.util.Objects.equals(id, state.stale)) {
+			state.stale = id;
+			saveState();
+		}
+	}
+
+	/** The id of the look this account wore before the current one, or null. */
+	public String previousId() {
+		return state.previous;
+	}
+
+	public void setPreviousId(String id) {
+		if (!java.util.Objects.equals(id, state.previous)) {
+			state.previous = id;
+			saveState();
+		}
+	}
+
+	/** Stars or unstars looks; one write for all of them. */
+	public void setFavorite(java.util.Collection<SkinPreset> looks, boolean favorite) {
+		boolean changed = false;
+		for (SkinPreset p : looks) {
+			changed |= p.favorite != favorite;
+			p.favorite = favorite;
+		}
+		if (changed) {
+			save();
+		}
+	}
+
+	/** Notes that this account put a look on just now, for the "recent" list. Written to the account's state only. */
+	public void markWorn(SkinPreset p) {
+		if (!presets.contains(p)) {
+			return;
+		}
+		p.lastWorn = System.currentTimeMillis();
+		if (state.worn == null) {
+			state.worn = new java.util.HashMap<>();
+		}
+		state.worn.put(p.id, p.lastWorn);
+		if (state.worn.size() > WORN_KEPT) {
+			// Looks that are gone first, then the ones worn longest ago.
+			state.worn.keySet().removeIf(id -> byId(id) == null);
+			while (state.worn.size() > WORN_KEPT) {
+				state.worn.remove(java.util.Collections.min(state.worn.entrySet(), java.util.Map.Entry.comparingByValue()).getKey());
+			}
+		}
+		saveState();
 	}
 
 	/** The look selected when the screen was last closed, or null. */
@@ -354,7 +454,7 @@ public final class PresetStore {
 					new TypeToken<List<SkinPreset>>() { }.getType());
 			if (old != null) {
 				for (SkinPreset p : old) {
-					if (p == null || p.id == null) {
+					if (p == null || !validId(p.id)) {
 						continue;
 					}
 					Path png = instanceRoot.resolve("skins").resolve(p.id + ".png");
@@ -426,6 +526,7 @@ public final class PresetStore {
 		folderOrder.clear();
 		layout.clear();
 		load();
+		applyWorn();
 	}
 
 	// ---- Folders. A folder is a path of names joined by "/": "Anime/Girls" is the folder Girls inside Anime. ----
@@ -566,7 +667,30 @@ public final class PresetStore {
 	}
 
 	private void saveLayout() {
+		try (SafeFiles.Held lock = lockIndex()) {
+			saveLayoutLocked();
+		}
+	}
+
+	private void saveLayoutLocked() {
+		if (!blocked && layoutFile != null && stampOf(layoutFile) != layoutStamp && Files.isRegularFile(layoutFile)) {
+			try {
+				java.util.Map<String, List<String>> disk = GSON.fromJson(Files.readString(layoutFile, StandardCharsets.UTF_8),
+						new TypeToken<java.util.LinkedHashMap<String, List<String>>>() { }.getType());
+				if (disk != null) {
+					disk.forEach((k, v) -> {
+						if (k != null && v != null && !layoutSeen.contains(k) && !layout.containsKey(k)) {
+							layout.put(k, new ArrayList<>(v)); // a folder's order another game made: ours wins where both have one
+						}
+					});
+				}
+			} catch (Exception e) {
+				Log.LOG.warn("Could not join the changes of another game to {}", layoutFile.getFileName(), e);
+			}
+		}
 		write(layoutFile, layout);
+		layoutSeen = new java.util.HashSet<>(layout.keySet());
+		layoutStamp = stampOf(layoutFile);
 	}
 
 	/** Follows a folder that moved: the orders of its folder and of the folders around it are renamed with it. */
@@ -791,17 +915,56 @@ public final class PresetStore {
 		return out;
 	}
 
+	private long layoutStamp;
+	private long foldersStamp;
+	/** The keys of the layout and the names of the folders as last read or written: what is not in them is new on the disk. */
+	private java.util.Set<String> layoutSeen = new java.util.HashSet<>();
+	private java.util.Set<String> foldersSeen = new java.util.HashSet<>();
+
+	private static long stampOf(Path file) {
+		try {
+			return file != null && Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : 0;
+		} catch (IOException e) {
+			return 0;
+		}
+	}
+
+	private void rememberSmallFiles() {
+		layoutStamp = stampOf(layoutFile);
+		foldersStamp = stampOf(foldersFile);
+		layoutSeen = new java.util.HashSet<>(layout.keySet());
+		foldersSeen = new java.util.HashSet<>(extraFolders);
+	}
+
 	private void saveFolders() {
+		try (SafeFiles.Held lock = lockIndex()) {
+			saveFoldersLocked();
+		}
+	}
+
+	private void saveFoldersLocked() {
+		if (!blocked && stampOf(foldersFile) != foldersStamp && Files.isRegularFile(foldersFile)) {
+			try {
+				List<String> disk = GSON.fromJson(Files.readString(foldersFile, StandardCharsets.UTF_8),
+						new TypeToken<List<String>>() { }.getType());
+				if (disk != null) {
+					disk.stream().filter(n -> n != null && !n.isBlank() && !foldersSeen.contains(n)).forEach(extraFolders::add);
+				}
+			} catch (Exception e) {
+				Log.LOG.warn("Could not join the changes of another game to {}", foldersFile.getFileName(), e);
+			}
+		}
 		write(foldersFile, new ArrayList<>(extraFolders));
+		foldersSeen = new java.util.HashSet<>(extraFolders);
+		foldersStamp = stampOf(foldersFile);
 	}
 
 	/** Puts a deleted preset back (undo). */
 	public void restore(SkinPreset p, byte[] png, int index) {
 		try {
-			Files.createDirectories(fileOf(p).getParent());
-			Files.write(fileOf(p), png);
+			SafeFiles.writeBytes(fileOf(p), png);
 		} catch (IOException e) {
-			writeFailed = true;
+			indexWriteFailed = true;
 			Log.LOG.warn("Could not restore the picture of look {}", p.id, e);
 			return;
 		}
@@ -859,8 +1022,7 @@ public final class PresetStore {
 	private SkinPreset create(String name, String model, SkinImages.Normalized n) throws SkinException {
 		SkinPreset p = new SkinPreset(UUID.randomUUID().toString(), name, model != null ? model : n.slimGuess() ? "slim" : "wide");
 		try {
-			Files.createDirectories(fileOf(p).getParent());
-			Files.write(fileOf(p), n.png());
+			SafeFiles.writeBytes(fileOf(p), n.png());
 		} catch (IOException e) {
 			throw new SkinException("skinset.error.io", e);
 		}
@@ -888,11 +1050,26 @@ public final class PresetStore {
 		}
 	}
 
+	/**
+	 * A look that follows a file takes the file's new picture. Only the picture is written (all at once, so that nobody
+	 * reads half of it); the library's index is not rewritten, because nothing in it changes and another game that
+	 * shares the library may have changed it meanwhile.
+	 */
+	public void replacePicture(SkinPreset p, byte[] png) throws SkinException {
+		SkinImages.Normalized n = SkinImages.normalize(png);
+		try {
+			SafeFiles.writeBytes(fileOf(p), n.png());
+		} catch (IOException e) {
+			throw new SkinException("skinset.error.io", e);
+		}
+		p.hash = null;
+	}
+
 	/** Swaps the skin image of a look (editor: change skin). A null model means detect. */
 	public void replaceSkin(SkinPreset p, byte[] png, String model) throws SkinException {
 		SkinImages.Normalized n = SkinImages.normalize(png);
 		try {
-			Files.write(fileOf(p), n.png());
+			SafeFiles.writeBytes(fileOf(p), n.png());
 		} catch (IOException e) {
 			throw new SkinException("skinset.error.io", e);
 		}
@@ -901,17 +1078,45 @@ public final class PresetStore {
 		save();
 	}
 
-	/** SHA-256 of every stored skin, to tell new from already-have-it when importing. */
+	/**
+	 * SHA-256 of every stored skin, to tell new from already-have-it when importing. Works from {@link #snapshot()}, so it
+	 * may run on a background thread.
+	 */
 	public java.util.Set<String> hashes() {
 		java.util.Set<String> out = new java.util.HashSet<>();
-		for (SkinPreset p : new ArrayList<>(presets)) {
+		for (Snap s : snapshot()) {
 			try {
-				out.add(hash(read(p)));
+				out.add(hashOf(s));
 			} catch (IOException e) {
-				Log.LOG.warn("Could not read the picture of look {}", p.id, e);
+				Log.LOG.warn("Could not read the picture of look {}", s.id(), e);
 			}
 		}
 		return out;
+	}
+
+	/** The id of a look whose picture has this hash, or null. Works from {@link #snapshot()}: for background threads. */
+	public String idWithHash(String hash) {
+		for (Snap s : snapshot()) {
+			try {
+				if (hash.equals(hashOf(s))) {
+					return s.id();
+				}
+			} catch (IOException e) {
+				Log.LOG.warn("Could not read the picture of look {}", s.id(), e);
+			}
+		}
+		return null;
+	}
+
+	/** The hash of a picture, remembered while the file stays as it is (same size and date). */
+	private String hashOf(Snap s) throws IOException {
+		String key = s.id() + ":" + Files.size(s.file()) + ":" + Files.getLastModifiedTime(s.file()).toMillis();
+		String h = hashCache.get(key);
+		if (h == null) {
+			h = hash(Files.readAllBytes(s.file()));
+			hashCache.put(key, h);
+		}
+		return h;
 	}
 
 	public static String hash(byte[] data) {
@@ -924,29 +1129,146 @@ public final class PresetStore {
 
 	public void remove(SkinPreset p) {
 		presets.remove(p);
+		save();
+		if (writeFailed()) {
+			return; // the index may still name this look: its picture stays until a save goes through
+		}
 		try {
 			Files.deleteIfExists(fileOf(p));
 		} catch (IOException e) {
 			Log.LOG.warn("Could not delete the picture of look {}", p.id, e);
 		}
-		save();
 	}
 
 	public void save() {
 		if (blocked) {
-			writeFailed = true;
+			indexWriteFailed = true;
 			return;
 		}
-		try {
+		try (SafeFiles.Held lock = lockIndex()) {
+			if (lock != null) {
+				mergeDiskChanges();
+			} else {
+				Log.LOG.warn("The skin library is locked by another game; saving without joining its changes");
+			}
 			List<SkinPreset> all = new ArrayList<>(presets);
 			all.addAll(unavailable);
 			SafeFiles.writeKeepingBackup(index, GSON.toJson(all));
 			indexStamp = Files.getLastModifiedTime(index).toMillis();
-			writeFailed = false;
+			indexWriteFailed = false;
+			rememberBaseline();
 		} catch (IOException e) {
-			writeFailed = true;
+			indexWriteFailed = true;
 			Log.LOG.warn("Could not save the skin library", e);
+		} finally {
+			publish();
 		}
+	}
+
+	/** The index's lock shared by all running games, or null when it was not free within a short wait (this may run on the render thread). */
+	private SafeFiles.Held lockIndex() {
+		return SafeFiles.lock(index.resolveSibling(index.getFileName() + ".lock"), 300);
+	}
+
+	/** What each look looked like when this game last read or wrote the index: id to its JSON. */
+	private final java.util.Map<String, String> baseline = new java.util.HashMap<>();
+
+	private void rememberBaseline() {
+		baseline.clear();
+		for (SkinPreset p : presets) {
+			baseline.put(p.id, GSON.toJson(p));
+		}
+		for (SkinPreset p : unavailable) {
+			baseline.put(p.id, GSON.toJson(p));
+		}
+	}
+
+	/** If another game wrote the index since this one read it, joins its changes with ours (see {@link LibraryMerge}). */
+	private void mergeDiskChanges() {
+		try {
+			long stamp = Files.isRegularFile(index) ? Files.getLastModifiedTime(index).toMillis() : 0;
+			if (stamp == 0 || stamp == indexStamp) {
+				return;
+			}
+			List<SkinPreset> disk = parseIndex(index);
+			if (disk == null) {
+				return; // damaged: not merged, and the backup keeps what was there
+			}
+			List<SkinPreset> memory = new ArrayList<>(presets);
+			memory.addAll(unavailable);
+			java.util.Set<String> changed = new java.util.HashSet<>();
+			java.util.Set<String> present = new java.util.HashSet<>();
+			for (SkinPreset p : memory) {
+				present.add(p.id);
+				if (!GSON.toJson(p).equals(baseline.get(p.id))) {
+					changed.add(p.id);
+				}
+			}
+			java.util.Set<String> removed = new java.util.HashSet<>(baseline.keySet());
+			removed.removeAll(present);
+			java.util.Map<String, SkinPreset> have = new java.util.HashMap<>();
+			memory.forEach(p -> have.put(p.id, p));
+			List<SkinPreset> merged = LibraryMerge.merge(disk, memory, removed, changed);
+			presets.clear();
+			unavailable.clear();
+			for (SkinPreset p : merged) {
+				if (p == null || !validId(p.id)) {
+					continue;
+				}
+				SkinPreset mine = have.get(p.id);
+				if (mine != null && mine != p) {
+					copyFields(p, mine); // the look objects the screens hold stay the same
+					p = mine;
+				}
+				if (p.name == null) {
+					p.name = "Skin " + p.id.substring(0, 8);
+				}
+				(Files.isRegularFile(fileOf(p)) ? presets : unavailable).add(p);
+			}
+			applyWorn();
+		} catch (IOException e) {
+			Log.LOG.warn("Could not join the changes of another game to the skin library", e);
+		}
+	}
+
+	private static void copyFields(SkinPreset from, SkinPreset to) {
+		to.name = from.name;
+		to.model = from.model;
+		to.cape = from.cape;
+		to.layersOn = from.layersOn;
+		to.tags = from.tags;
+		to.folder = from.folder;
+		to.favorite = from.favorite;
+		to.watchPath = from.watchPath;
+	}
+
+	/** What a background thread may know of a look: its id and where its picture is. */
+	public record Snap(String id, Path file) {
+	}
+
+	private volatile List<Snap> published = List.of();
+	private static final int HASH_CACHE_MAX = 2048;
+	/** Picture hashes by id, size and date; beyond {@link #HASH_CACHE_MAX} the least recently used go. Used from several threads. */
+	private final java.util.Map<String, String> hashCache = java.util.Collections.synchronizedMap(
+			new java.util.LinkedHashMap<String, String>(256, 0.75f, true) {
+				@Override
+				protected boolean removeEldestEntry(java.util.Map.Entry<String, String> eldest) {
+					return size() > HASH_CACHE_MAX;
+				}
+			});
+
+	/** Called on the render thread whenever the list of looks may have changed: an immutable copy for background threads. */
+	private void publish() {
+		List<Snap> out = new ArrayList<>(presets.size());
+		for (SkinPreset p : presets) {
+			out.add(new Snap(p.id, fileOf(p)));
+		}
+		published = List.copyOf(out);
+	}
+
+	/** The looks as of the last change, safe to read from any thread. */
+	public List<Snap> snapshot() {
+		return published;
 	}
 
 	private void load() {
@@ -993,6 +1315,9 @@ public final class PresetStore {
 			}
 		}
 		loadIndex();
+		rememberBaseline();
+		rememberSmallFiles();
+		publish();
 	}
 
 	/**
@@ -1023,7 +1348,10 @@ public final class PresetStore {
 		}
 		if (read != null) {
 			for (SkinPreset p : read) {
-				if (p != null && p.id != null) {
+				if (p != null && validId(p.id)) {
+					if (p.name == null) {
+						p.name = "Skin " + p.id.substring(0, 8);
+					}
 					(Files.isRegularFile(fileOf(p)) ? presets : unavailable).add(p);
 				}
 			}
@@ -1070,7 +1398,7 @@ public final class PresetStore {
 			for (Path png : (Iterable<Path>) files.sorted()::iterator) {
 				String file = png.getFileName().toString();
 				String id = file.endsWith(".png") ? file.substring(0, file.length() - 4) : "";
-				if (!id.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+				if (!validId(id)) {
 					continue;
 				}
 				try {

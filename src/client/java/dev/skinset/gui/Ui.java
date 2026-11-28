@@ -5,7 +5,9 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.narration.NarratedElementType;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
@@ -27,7 +29,15 @@ final class Ui {
 	static final int HOVER = 0xE0000000;
 	static final int ROW = 0x30000000;
 	static final int ROW_ALT = 0x18000000;
+	/** A notice that wants attention without being an error (a skin that may be wrong, a file that is in the library twice). */
+	static final int WARN = 0xFFFFC857;
 
+	/**
+	 * Button looks. ACTION is a plain action, PRIMARY the main action of a place (accent underline), DANGER deletes (red
+	 * underline under the mouse), QUIET has no fill until hovered, TAB is one choice of several: dim until it is the chosen
+	 * one, then lit (selected fill, accent underline, accent text). That lit look is the one way the whole interface says
+	 * "this is the one chosen": tabs, sections, segmented choices ({@link Choice}), pop-up rows and switched-on rows.
+	 */
 	enum Style { ACTION, PRIMARY, TAB, QUIET, DANGER }
 
 	/** Ready-made accents offered in the settings, besides the Locator Bar colour. */
@@ -95,6 +105,30 @@ final class Ui {
 			return Math.min(PRESETS.length + 1, (getWidth() + 4) / (SIZE + 4));
 		}
 
+		/** The swatch the keys are on. */
+		private int cursor = -1;
+
+		private int chosenIndex() {
+			String current = dev.skinset.core.Settings.get().accent;
+			for (int i = 0; i < count(); i++) {
+				if (settingAt(i).equalsIgnoreCase(current == null ? "locator" : current)) {
+					return i;
+				}
+			}
+			return 0;
+		}
+
+		private void choose(int i) {
+			dev.skinset.core.Settings s = dev.skinset.core.Settings.get();
+			s.accent = settingAt(i);
+			s.save();
+			cursor = i;
+		}
+
+		private String nameAt(int i) {
+			return String.format("#%06X", (i == 0 ? locatorColor() : PRESETS[i - 1]) & 0xFFFFFF);
+		}
+
 		private String settingAt(int i) {
 			return i == 0 ? "locator" : String.format("#%06X", PRESETS[i - 1] & 0xFFFFFF);
 		}
@@ -121,19 +155,79 @@ final class Ui {
 		public void onClick(MouseButtonEvent event, boolean doubleClick) {
 			int i = (int) ((event.x() - getX()) / (SIZE + 4));
 			if (i >= 0 && i < count()) {
-				dev.skinset.core.Settings s = dev.skinset.core.Settings.get();
-				s.accent = settingAt(i);
-				s.save();
+				choose(i);
 			}
+		}
+
+		/** Left and Right move to the next swatch and use it; Home and End jump to the ends. */
+		@Override
+		public boolean keyPressed(KeyEvent event) {
+			if (!active || !visible) {
+				return false;
+			}
+			int at = cursor >= 0 ? cursor : chosenIndex();
+			if (event.isLeft()) {
+				choose(Math.max(0, at - 1));
+			} else if (event.isRight()) {
+				choose(Math.min(count() - 1, at + 1));
+			} else if (event.key() == com.mojang.blaze3d.platform.InputConstants.KEY_HOME) {
+				choose(0);
+			} else if (event.key() == com.mojang.blaze3d.platform.InputConstants.KEY_END) {
+				choose(count() - 1);
+			} else if (activates(event)) {
+				choose(at);
+			} else {
+				return false;
+			}
+			return true;
 		}
 
 		@Override
 		protected void updateWidgetNarration(NarrationElementOutput output) {
-			defaultButtonNarrationText(output);
+			output.add(NarratedElementType.TITLE, Component.translatable("skinset.narration.accent", nameAt(chosenIndex())));
+			if (active) {
+				output.add(NarratedElementType.USAGE, Component.translatable("skinset.narration.keys"));
+			}
 		}
 	}
 
 	private Ui() {
+	}
+
+	/** Says something now through the narrator (pop-ups and wheels are not widgets, so nothing else would). A no-op while it is off. */
+	static void say(Component text) {
+		Minecraft.getInstance().getNarrator().saySystemNow(text);
+	}
+
+	/** "Name, 3 of 7": an entry of a list for the narrator; {@code index} counts from 0. */
+	static Component itemNarration(Component name, int index, int count) {
+		return Component.translatable("skinset.narration.item", name, index + 1, count);
+	}
+
+	/** Enter, numpad Enter or Space: what activates a focused row. */
+	static boolean activates(KeyEvent event) {
+		return event.isSelection() || event.isConfirmation();
+	}
+
+	/** A key's name as the game shows it (translated, follows the layout). */
+	static Component keyName(int keyCode) {
+		return com.mojang.blaze3d.platform.InputConstants.Type.KEYBOARD.getOrCreate(keyCode).getDisplayName();
+	}
+
+	/** A mark that is there but off (the empty tick shown while looks are being marked). */
+	static final int FAINT = 0x58FFFFFF;
+
+	/** The colour with its brightness scaled (0 to 1), alpha kept. */
+	static int dim(int argb, double factor) {
+		int r = (int) (((argb >> 16) & 0xFF) * factor);
+		int g = (int) (((argb >> 8) & 0xFF) * factor);
+		int b = (int) ((argb & 0xFF) * factor);
+		return (argb & 0xFF000000) | (r << 16) | (g << 8) | b;
+	}
+
+	/** The colour with another alpha (0 to 255). */
+	static int alpha(int argb, int alpha) {
+		return (alpha << 24) | (argb & 0x00FFFFFF);
 	}
 
 	/** A panel: translucent fill with a thin light line on top. */
@@ -225,8 +319,11 @@ final class Ui {
 			return getX() + getWidth() / 2 - 8;
 		}
 
+		/** Ends before the widest value label, but always leaves the track 20 pixels to slide in. */
 		private int trackRight() {
-			return getRight() - 62;
+			Font font = Minecraft.getInstance().font;
+			int valueW = Math.max(font.width(label.apply(min)), Math.max(font.width(label.apply(max)), font.width(label.apply(get.getAsInt()))));
+			return Math.max(trackLeft() + 20, getRight() - 6 - valueW - 12);
 		}
 
 		private void setFrom(double mouseX) {
@@ -282,9 +379,38 @@ final class Ui {
 			return was;
 		}
 
+		/** Left and Right change the value by one step, Home and End jump to the ends. */
+		@Override
+		public boolean keyPressed(KeyEvent event) {
+			if (!active || !visible) {
+				return false;
+			}
+			int value = get.getAsInt();
+			int to;
+			if (event.isLeft()) {
+				to = value - 1;
+			} else if (event.isRight()) {
+				to = value + 1;
+			} else if (event.key() == com.mojang.blaze3d.platform.InputConstants.KEY_HOME) {
+				to = min;
+			} else if (event.key() == com.mojang.blaze3d.platform.InputConstants.KEY_END) {
+				to = max;
+			} else {
+				return false;
+			}
+			to = Math.max(min, Math.min(max, to));
+			if (to != value) {
+				set.accept(to);
+			}
+			return true;
+		}
+
 		@Override
 		protected void updateWidgetNarration(NarrationElementOutput output) {
-			defaultButtonNarrationText(output);
+			output.add(NarratedElementType.TITLE, Component.translatable("skinset.narration.value", getMessage(), label.apply(get.getAsInt())));
+			if (active) {
+				output.add(NarratedElementType.USAGE, Component.translatable("narration.slider.usage.focused"));
+			}
 		}
 	}
 
@@ -302,6 +428,19 @@ final class Ui {
 	static void centered(GuiGraphicsExtractor g, Font font, Component text, int cx, int y, int maxWidth, int color) {
 		String s = ellipsize(font, text.getString(), maxWidth);
 		g.text(font, s, cx - font.width(s) / 2, y, color, false);
+	}
+
+	/** Centred text without the shadow vanilla's {@code centeredText} adds (the whole kit draws text flat). */
+	static void centeredText(GuiGraphicsExtractor g, Font font, Component text, int cx, int y, int color) {
+		g.text(font, text, cx - font.width(text) / 2, y, color, false);
+	}
+
+	static void centeredText(GuiGraphicsExtractor g, Font font, String text, int cx, int y, int color) {
+		g.text(font, text, cx - font.width(text) / 2, y, color, false);
+	}
+
+	static void centeredText(GuiGraphicsExtractor g, Font font, net.minecraft.util.FormattedCharSequence text, int cx, int y, int color) {
+		g.text(font, text, cx - font.width(text) / 2, y, color, false);
 	}
 
 	/** Word-wrapped, centred, no shadow; returns the y below the last line. */
@@ -365,18 +504,60 @@ final class Ui {
 	static final class FlatButton extends Button {
 		private final Style style;
 		private boolean selected;
+		private Icon icon;
+		private int iconColor;
+		/** An icon in front of the label (the tabs): in the interface colour, brighter on the tab that is open. */
+		private Icon lead;
 
 		FlatButton(Component label, Style style, OnPress onPress) {
 			super(0, 0, 60, 20, label, onPress, DEFAULT_NARRATION);
 			this.style = style;
 		}
 
+		/** Shows an icon in place of the label (the label is still what a screen reader says). */
+		void setIcon(Icon icon, int color) {
+			this.icon = icon;
+			iconColor = color;
+		}
+
+		/** Puts an icon in front of the label; the button is made wide enough for both. */
+		void setLead(Icon icon, Font font) {
+			lead = icon;
+			setWidth(font.width(getMessage()) + 16 + (icon == null ? 0 : icon.w + 5));
+		}
+
+		/** Only the lead icon, the label under the mouse (tabs in a narrow top bar). Call after {@link #setLead}. */
+		private boolean leadOnly;
+
+		void leadOnly() {
+			if (lead == null) {
+				return;
+			}
+			leadOnly = true;
+			setWidth(lead.w + 12);
+			setTooltip(net.minecraft.client.gui.components.Tooltip.create(getMessage()));
+		}
+
 		void setSelected(boolean selected) {
 			this.selected = selected;
 		}
 
+		/** Whether it is lit is asked every frame, so it can never fall out of step with what it shows. */
+		private java.util.function.BooleanSupplier selectedWhen;
+
+		/** Lights the button whenever {@code when} says so (a choice that follows a setting); replaces {@link #setSelected}. */
+		FlatButton selectedWhen(java.util.function.BooleanSupplier when) {
+			selectedWhen = when;
+			return this;
+		}
+
+		boolean isSelected() {
+			return selectedWhen != null ? selectedWhen.getAsBoolean() : selected;
+		}
+
 		@Override
 		protected void extractContents(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+			boolean selected = isSelected();
 			boolean hover = isHoveredOrFocused() && active;
 			int x = getX();
 			int y = getY();
@@ -399,9 +580,94 @@ final class Ui {
 				g.outline(x, y, w, h, 0x80FFFFFF);
 			}
 			Font font = Minecraft.getInstance().font;
+			if (icon != null) {
+				icon.draw(g, x + (w - icon.w) / 2, y + (h - icon.h) / 2, iconColor);
+				return;
+			}
+			if (leadOnly) {
+				lead.draw(g, x + (w - lead.w) / 2, y + (h - lead.h) / 2, !active ? 0x50FFFFFF : selected || hover ? accent() : dim(accent() | 0xFF000000, 0.7));
+				return;
+			}
 			int color = !active ? 0x70FFFFFF : selected ? accent() : style == Style.TAB && !hover ? MUTED : TEXT;
-			String label = ellipsize(font, getMessage().getString(), w - 8);
-			g.text(font, label, x + (w - font.width(label)) / 2, y + (h - 8) / 2, color, false);
+			int room = w - 8 - (lead == null ? 0 : lead.w + 5);
+			String label = ellipsize(font, getMessage().getString(), room);
+			int textW = font.width(label);
+			int total = textW + (lead == null ? 0 : lead.w + 5);
+			int left = x + (w - total) / 2;
+			if (lead != null) {
+				lead.draw(g, left, y + (h - lead.h) / 2, !active ? 0x50FFFFFF : selected ? accent() : hover ? accent() : dim(accent() | 0xFF000000, 0.7));
+				left += lead.w + 5;
+			}
+			g.text(font, label, left, y + (h - 8) / 2, color, false);
+		}
+	}
+
+	/**
+	 * One choice of a few, side by side (arm model, main hand, the catalog's model filter): TAB buttons {@link #GAP}
+	 * apart that ask the setting which one is lit, so exactly one always is (unless the whole choice is switched off).
+	 * Real buttons, so Tab, Enter and screen readers work as everywhere else.
+	 */
+	static final class Choice<T> {
+		/** The same gap as between section tabs: the options read as one control, apart from action pairs (4). */
+		static final int GAP = 2;
+
+		private final java.util.List<T> values;
+		private final java.util.List<FlatButton> buttons = new java.util.ArrayList<>();
+
+		Choice(java.util.List<T> values, java.util.function.Function<T, Component> label, Supplier<T> current, java.util.function.Consumer<T> pick) {
+			this.values = java.util.List.copyOf(values);
+			for (T v : this.values) {
+				buttons.add(new FlatButton(label.apply(v), Style.TAB, b -> pick.accept(v)).selectedWhen(() -> java.util.Objects.equals(current.get(), v)));
+			}
+		}
+
+		java.util.List<FlatButton> buttons() {
+			return buttons;
+		}
+
+		/** The button of one value. */
+		FlatButton button(T value) {
+			return buttons.get(values.indexOf(value));
+		}
+
+		void setActive(boolean active) {
+			buttons.forEach(b -> b.active = active);
+		}
+
+		/** The narrowest width at which every label still fits: all options as wide as the widest. */
+		int naturalWidth(Font font) {
+			int widest = 0;
+			for (FlatButton b : buttons) {
+				widest = Math.max(widest, font.width(b.getMessage()) + 16);
+			}
+			return widest * buttons.size() + GAP * (buttons.size() - 1);
+		}
+
+		/** Places the options in the box (x, y, w, h), sharing its width equally (the last one takes what is left over). */
+		Choice<T> layout(int x, int y, int w, int h) {
+			int n = buttons.size();
+			int each = (w - GAP * (n - 1)) / n;
+			int bx = x;
+			for (int i = 0; i < n; i++) {
+				int bw = i == n - 1 ? x + w - bx : each;
+				buttons.get(i).setRectangle(bw, h, bx, y);
+				bx += bw + GAP;
+			}
+			return this;
+		}
+
+		/** Adds the options to a screen (after {@link #layout}). */
+		Choice<T> addTo(java.util.function.Consumer<? super FlatButton> add) {
+			buttons.forEach(add);
+			return this;
+		}
+
+		/** The options in a row for a layout, {@code w} by {@code h} in all. */
+		net.minecraft.client.gui.layouts.LinearLayout row(int w, int h) {
+			layout(0, 0, w, h);
+			net.minecraft.client.gui.layouts.LinearLayout row = net.minecraft.client.gui.layouts.LinearLayout.horizontal().spacing(GAP);
+			buttons.forEach(row::addChild);
+			return row;
 		}
 	}
 
@@ -435,8 +701,11 @@ final class Ui {
 			Boolean state = active ? on.get() : null;
 			int vx = getRight() - valueW - 4;
 			if (state != null) {
-				g.fill(vx, getY() + 4, vx + valueW, getBottom() - 4, state ? selected() : 0x60000000);
-				g.fill(vx, getBottom() - 5, vx + valueW, getBottom() - 4, state ? accent() : DIM);
+				// On is lit the way a chosen tab is (selected fill, accent underline, accent text); off is a plain dark pill.
+				g.fill(vx, getY() + 3, vx + valueW, getBottom() - 3, state ? selected() : 0x60000000);
+				if (state) {
+					g.fill(vx, getBottom() - 5, vx + valueW, getBottom() - 3, accent());
+				}
 			}
 			g.text(font, v, vx + 6, textY, !active ? DIM : state == null ? TEXT : state ? accent() : MUTED, false);
 		}
@@ -446,9 +715,23 @@ final class Ui {
 			onClick.run();
 		}
 
+		/** Enter or Space does what a click does. */
+		@Override
+		public boolean keyPressed(KeyEvent event) {
+			if (active && visible && activates(event)) {
+				playDownSound(Minecraft.getInstance().getSoundManager());
+				onClick.run();
+				return true;
+			}
+			return false;
+		}
+
 		@Override
 		protected void updateWidgetNarration(NarrationElementOutput output) {
-			defaultButtonNarrationText(output);
+			output.add(NarratedElementType.TITLE, Component.translatable("skinset.narration.value", getMessage(), value.get()));
+			if (active) {
+				output.add(NarratedElementType.USAGE, Component.translatable("narration.button.usage.focused"));
+			}
 		}
 	}
 
@@ -464,15 +747,57 @@ final class Ui {
 			setBordered(false);
 		}
 
+		/** Where the text starts inside the field: a little padding, more when a search glass stands in front of it. */
+		private int textLeft = 4;
+		private boolean searchIcon;
+
+		/** A small magnifying glass at the start of the field, so it reads as a search box even when empty. */
+		FlatEditBox searchIcon() {
+			searchIcon = true;
+			textLeft = 16;
+			return this;
+		}
+
+		/** The text keeps clear of both edges (vanilla lets unbordered text run to the very right edge). */
+		@Override
+		public int getInnerWidth() {
+			return Math.max(1, getWidth() - textLeft - 4);
+		}
+
+		// The text is drawn shifted by textLeft, so clicks are shifted back before vanilla finds the letter under them.
+		@Override
+		public void onClick(net.minecraft.client.input.MouseButtonEvent event, boolean doubleClick) {
+			super.onClick(new net.minecraft.client.input.MouseButtonEvent(event.x() - textLeft, event.y(), event.buttonInfo()), doubleClick);
+		}
+
+		@Override
+		protected void onDrag(net.minecraft.client.input.MouseButtonEvent event, double dragX, double dragY) {
+			super.onDrag(new net.minecraft.client.input.MouseButtonEvent(event.x() - textLeft, event.y(), event.buttonInfo()), dragX, dragY);
+		}
+
 		@Override
 		public void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
 			g.fill(getX(), getY(), getRight(), getBottom(), CONTROL);
 			g.fill(getX(), getBottom() - 1, getRight(), getBottom(), isFocused() ? accent() : BORDER);
+			if (searchIcon) {
+				drawGlass(g, getX() + 5, getY() + (getHeight() - 9) / 2, isFocused() ? accent() | 0xFF000000 : DIM);
+			}
 			// Unbordered text sits at the top-left corner; nudge it to the middle of the field.
 			g.pose().pushMatrix();
-			g.pose().translate(4, (getHeight() - 8) / 2f);
+			g.pose().translate(textLeft, (getHeight() - 8) / 2f);
 			super.extractWidgetRenderState(g, mouseX, mouseY, partialTick);
 			g.pose().popMatrix();
+		}
+
+		/** A 9x9 magnifying glass: a round lens and a handle towards the bottom right. */
+		private static void drawGlass(GuiGraphicsExtractor g, int x, int y, int color) {
+			g.fill(x + 1, y, x + 5, y + 1, color);
+			g.fill(x + 1, y + 5, x + 5, y + 6, color);
+			g.fill(x, y + 1, x + 1, y + 5, color);
+			g.fill(x + 5, y + 1, x + 6, y + 5, color);
+			for (int i = 0; i < 3; i++) {
+				g.fill(x + 5 + i, y + 5 + i, x + 7 + i, y + 6 + i, color);
+			}
 		}
 	}
 
@@ -483,6 +808,11 @@ final class Ui {
 	static final class TextBlock extends AbstractWidget {
 		private final java.util.function.Supplier<Component> text;
 		private final int rows;
+
+		/** How many lines a text takes at a width, at most {@code max}. */
+		static int rows(Font font, Component text, int width, int max) {
+			return Math.max(1, Math.min(max, font.split(text, width - 4).size()));
+		}
 
 		TextBlock(int width, int rows, java.util.function.Supplier<Component> text) {
 			super(0, 0, width, rows * 10 + 2, Component.empty());
@@ -527,7 +857,7 @@ final class Ui {
 				g.fill(getX(), y, getX() + 1, end, BORDER);
 				g.fill(getRight() - 1, y, getRight(), end, BORDER);
 			}
-			g.text(font, getMessage(), getX() + (getWidth() - font.width(getMessage())) / 2, getY() + (getHeight() - 8) / 2, MUTED, false);
+			centered(g, font, getMessage(), getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, getWidth() - 8, MUTED); // cut short in a narrow box
 		}
 
 		@Override
@@ -545,7 +875,7 @@ final class Ui {
 		@Override
 		protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
 			Font font = Minecraft.getInstance().font;
-			g.text(font, getMessage(), getX() + 2, getY() + 6, accent(), false);
+			text(g, font, getMessage(), getX() + 2, getY() + 6, getWidth() - 2, accent()); // cut short in a narrow column
 		}
 
 		@Override

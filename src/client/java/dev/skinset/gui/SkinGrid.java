@@ -35,6 +35,12 @@ final class SkinGrid extends CardGrid {
 		/** Ctrl + right click: mark or unmark, and show it in the preview without wearing it. */
 		void toggleMark(SkinPreset p);
 
+		/** A click on the star of a card: give or take the star. */
+		void toggleFavorite(SkinPreset p);
+
+		/** A click on the wheel mark of a card: put the look on the quick-switch wheel, or take it off. */
+		void toggleWheel(SkinPreset p);
+
 		boolean marked(SkinPreset p);
 
 		void addSkin();
@@ -61,12 +67,17 @@ final class SkinGrid extends CardGrid {
 		void emptyMenu(int x, int y);
 	}
 
+	/** What the library shows: everything in its folders, or a flat list of the favourites or of what was worn lately. */
+	enum View { ALL, FAVORITES, RECENT }
+
+	/** How many looks the "recent" view shows. */
+	static final int RECENT_MAX = 24;
+
 	private enum Kind { SKIN, FOLDER, BACK, ADD_SKIN, ADD_FOLDER }
 
 	private record Entry(Kind kind, SkinPreset skin, String folder) {
 	}
 
-	private static final int WARN = 0xFFFFC857;
 	/** Dropping on this outer share of a folder card's width puts the folder before or after it instead of inside it. */
 	private static final double EDGE = 0.28;
 
@@ -76,10 +87,13 @@ final class SkinGrid extends CardGrid {
 	private final CardFigure figure = new CardFigure();
 	private final List<Entry> entries = new ArrayList<>();
 	private Set<String> duplicates = new HashSet<>();
+	/** The ids of the looks on the quick-switch wheel, worked out once a frame. */
+	private final Set<String> wheelIds = new HashSet<>();
 	private SkinPreset selected;
 	private SkinPreset applied;
 	private String query = "";
 	private String folder;
+	private View view = View.ALL;
 	private Breadcrumbs crumbs;
 
 	SkinGrid(Font font, PresetStore store, SkinTextures textures, Actions actions) {
@@ -113,7 +127,27 @@ final class SkinGrid extends CardGrid {
 		return folder;
 	}
 
+	View view() {
+		return view;
+	}
+
+	/** Switches the view; the open folder is kept for coming back to "all". */
+	void setView(View v) {
+		if (view != v) {
+			view = v;
+			markedFolders.clear();
+			refilter();
+			scrollToTop();
+		}
+	}
+
+	/** A flat list (a search or one of the short views): no folders, and nothing can be put in an order. */
+	private boolean flat() {
+		return !query.isEmpty() || view != View.ALL;
+	}
+
 	void openFolder(String path) {
+		view = View.ALL; // a folder is a place in the whole library
 		folder = path;
 		markedFolders.clear();
 		refilter();
@@ -127,9 +161,13 @@ final class SkinGrid extends CardGrid {
 		if (folder != null && store.folders().stream().noneMatch(f -> f.equalsIgnoreCase(folder))) {
 			folder = null; // the folder was deleted
 		}
-		if (!query.isEmpty()) {
-			for (SkinPreset p : store.all()) {
-				if (p.matches(query)) {
+		if (!query.isEmpty() || view != View.ALL) {
+			// A search looks in the open section: the whole library only in "All", the favourites or the recent ones in theirs.
+			List<SkinPreset> list = view == View.ALL ? store.all()
+					: view == View.FAVORITES ? dev.skinset.core.LookLists.favorites(store.all())
+					: dev.skinset.core.LookLists.recent(store.all(), RECENT_MAX);
+			for (SkinPreset p : list) {
+				if (query.isEmpty() || p.matches(query)) {
 					entries.add(new Entry(Kind.SKIN, p, null));
 				}
 			}
@@ -199,7 +237,7 @@ final class SkinGrid extends CardGrid {
 		boolean left = event.button() == InputConstants.MOUSE_BUTTON_LEFT;
 		pressed = cell >= 0 && entries.get(cell).kind == Kind.SKIN && left ? entries.get(cell).skin : null;
 		boolean modifier = event.hasControlDown() || event.hasShiftDown();
-		pressedFolder = cell >= 0 && entries.get(cell).kind == Kind.FOLDER && left && query.isEmpty() && !modifier ? entries.get(cell).folder : null;
+		pressedFolder = cell >= 0 && entries.get(cell).kind == Kind.FOLDER && left && !flat() && !modifier ? entries.get(cell).folder : null;
 		pressX = event.x();
 		pressY = event.y();
 		dragging = false;
@@ -267,7 +305,7 @@ final class SkinGrid extends CardGrid {
 		Drop drop = dropAt(cell, event.x());
 		carried = List.of();
 		carriedFolders = List.of();
-		String crumb = crumbs == null ? null : crumbs.pathAt(event.x(), event.y());
+		String crumb = crumbs == null || !crumbs.visible ? null : crumbs.pathAt(event.x(), event.y());
 		if (crumb != null) { // dropped on a name in the path above
 			putInto(looks, moving, crumb.isEmpty() ? null : crumb);
 			return true;
@@ -325,23 +363,18 @@ final class SkinGrid extends CardGrid {
 				if (carriedFolders.stream().anyMatch(e.folder::equalsIgnoreCase)) {
 					return Drop.NONE;
 				}
-				if (!query.isEmpty()) {
+				if (flat()) {
 					return Drop.INTO;
 				}
 				return at < EDGE ? Drop.BEFORE : at > 1 - EDGE ? Drop.AFTER : Drop.INTO;
 			case SKIN:
-				if (!query.isEmpty() || carried.contains(e.skin)) {
+				if (flat() || carried.contains(e.skin)) {
 					return Drop.NONE;
 				}
 				return at < 0.5 ? Drop.BEFORE : Drop.AFTER;
 			default:
 				return Drop.NONE;
 		}
-	}
-
-	@Override
-	int fixedColumns() {
-		return dev.skinset.core.Settings.get().skinColumns;
 	}
 
 	@Override
@@ -352,6 +385,13 @@ final class SkinGrid extends CardGrid {
 	@Override
 	protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
 		anyMarks = !markedFolders.isEmpty() || !actions.markedList().isEmpty();
+		// Which looks are on the wheel, once a frame (not once a card): they carry the wheel mark.
+		wheelIds.clear();
+		for (SkinPreset p : dev.skinset.core.Wheel.slots(dev.skinset.core.Settings.get(), store.all())) {
+			if (p != null) {
+				wheelIds.add(p.id);
+			}
+		}
 		super.extractWidgetRenderState(g, mouseX, mouseY, partialTick);
 		if (!dragging) {
 			return;
@@ -379,14 +419,14 @@ final class SkinGrid extends CardGrid {
 		lastLeft = left;
 		lastClickAt = now;
 		Entry e = entries.get(cell);
-		if (e.kind == Kind.FOLDER && modifier && query.isEmpty()) {
+		if (e.kind == Kind.FOLDER && modifier && !flat()) {
 			if (!markedFolders.remove(e.folder)) { // Ctrl/Shift + click marks a folder, to drag it with the others
 				markedFolders.add(e.folder);
 			}
 			return true;
 		}
 		if (e.kind != Kind.SKIN) {
-			if (e.kind == Kind.FOLDER && left && query.isEmpty()) {
+			if (e.kind == Kind.FOLDER && left && !flat()) {
 				return true; // opened by released()
 			}
 			if (left) {
@@ -405,6 +445,41 @@ final class SkinGrid extends CardGrid {
 		} else {
 			actions.select(e.skin);
 		}
+		return true;
+	}
+
+	/** The icons a card of the library shows now, top to bottom. */
+	private java.util.List<Mark> marksOf(Entry e) {
+		if (e.kind == Kind.SKIN) {
+			return marksShown(actions.marked(e.skin) || anyMarks, e.skin.favorite, wheelIds.contains(e.skin.id), e.skin.watchPath != null, duplicates.contains(e.skin.id));
+		}
+		if (e.kind == Kind.FOLDER && !flat()) {
+			return marksShown(markedFolders.contains(e.folder) || anyMarks, false, false, false, false);
+		}
+		return java.util.List.of();
+	}
+
+	/** The tick marks a look or a folder (which a plain click would open); the star gives or takes the favourite. */
+	@Override
+	boolean markClicked(int cell, double inX, double inY) {
+		Entry e = entries.get(cell);
+		Mark mark = markAt(marksOf(e), inX, inY);
+		if (mark == Mark.SELECT && e.kind == Kind.SKIN) {
+			actions.toggleMark(e.skin);
+		} else if (mark == Mark.SELECT) {
+			if (!markedFolders.remove(e.folder)) {
+				markedFolders.add(e.folder);
+			}
+		} else if (mark == Mark.FAVORITE && e.kind == Kind.SKIN) {
+			actions.toggleFavorite(e.skin);
+		} else if (mark == Mark.WHEEL && e.kind == Kind.SKIN) {
+			actions.toggleWheel(e.skin);
+		} else {
+			return false;
+		}
+		lastCell = -1; // two clicks on an icon are not a double click on the card
+		pressed = null; // nor the start of a drag
+		pressedFolder = null; // nor a click that opens the folder
 		return true;
 	}
 
@@ -457,16 +532,18 @@ final class SkinGrid extends CardGrid {
 				label(g, Component.translatable("skinset.add"), x, y, w, h, color);
 			}
 			case ADD_FOLDER -> {
-				folderIcon(g, x + w / 2, y + (h - 16) / 2, Math.max(10, w / 5), color);
-				plus(g, x + w / 2, y + (h - 16) / 2 + 2, Math.max(3, w / 16), 0xFF000000);
+				int scale = Math.max(3, w / 19); // a little bigger than the plus beside it
+				Icon.FOLDER.draw(g, x + (w - Icon.FOLDER.w * scale) / 2, y + (h - 16) / 2 - Icon.FOLDER.h * scale / 2, scale, color | 0xFF000000);
 				label(g, Component.translatable("skinset.folder.new"), x, y, w, h, color);
 			}
 			case BACK -> {
-				g.centeredText(font, "←", x + w / 2, y + (h - 16) / 2 - 4, color);
+				Ui.centeredText(g, font, "←", x + w / 2, y + (h - 16) / 2 - 4, color);
 				label(g, Component.translatable("skinset.folder.back"), x, y, w, h, color);
 			}
 			case FOLDER -> {
-				drawStates(g, x, y, w, h, false, markedFolders.contains(e.folder), false, anyMarks, hover);
+				boolean folderMarked = markedFolders.contains(e.folder);
+				drawStates(g, x, y, w, h, false, folderMarked, false, anyMarks, hover);
+				drawMarks(g, x, y, folderMarked || anyMarks, folderMarked, false, false, false, false);
 				int[] shell = folderShell(g, x, y, w, h, hover, store.countIn(e.folder));
 				drawPreview(g, e.folder, shell, hover);
 				label(g, Component.literal(PresetStore.leafOf(e.folder)), x, y, w, h, color);
@@ -539,15 +616,10 @@ final class SkinGrid extends CardGrid {
 			}
 			figure.draw(g, tex, p.slim(), x, w, y + 4, y + h - 16, hover);
 		}
-		if (duplicates.contains(p.id)) {
-			// Two overlapping squares: this skin picture is in the library more than once.
-			int bx = x + w - 15;
-			int by = y + 5;
-			g.outline(bx, by, 7, 7, WARN);
-			g.outline(bx + 3, by + 3, 7, 7, WARN);
-		}
+		// One column down the left edge: the tick (when marking), the star, the eye, the double square; whichever apply.
+		drawMarks(g, x, y, isMarked || anyMarks, isMarked, p.favorite, wheelIds.contains(p.id), p.watchPath != null, duplicates.contains(p.id));
 		Ui.centered(g, font, Component.literal(p.name), x + w / 2, y + h - 13, w - 6,
-				isApplied ? Ui.accent() : isSelected || isMarked || hover ? Ui.TEXT : Ui.MUTED);
+				nameColor(isApplied, isSelected, isMarked, hover));
 	}
 
 	private void label(GuiGraphicsExtractor g, Component text, int x, int y, int w, int h, int color) {

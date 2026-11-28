@@ -69,6 +69,9 @@ public final class OwnedCapes {
 		String account = dev.skinset.core.PresetStore.currentAccount();
 		boolean other = loadedFor != null && !account.equals(loadedFor);
 		if (other) {
+			for (Cape c : capes) {
+				CapeTextures.release("mojang/" + c.id().toLowerCase(Locale.ROOT)); // the old account's capes are not shown any more
+			}
 			capes = List.of();
 			activeId = null;
 			error = Component.empty();

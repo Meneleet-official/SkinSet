@@ -9,6 +9,10 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 
 /** Fabric entry point: connects the mod's behaviour to Fabric's events. */
 public class SkinSetClient implements ClientModInitializer {
@@ -31,6 +35,7 @@ public class SkinSetClient implements ClientModInitializer {
 	public void onInitializeClient() {
 		LocalAppearance.setCape(Settings.get().activeCapeRef);
 		KeyMappingHelper.registerKeyMapping(ScreenHooks.OPEN);
+		KeyMappingHelper.registerKeyMapping(ScreenHooks.QUICK);
 
 		ClientTickEvents.END_CLIENT_TICK.register(ScreenHooks::tick);
 		// The background account sync (retries after rate limits) runs from here, whether or not a screen is open.
@@ -44,6 +49,11 @@ public class SkinSetClient implements ClientModInitializer {
 		}));
 		// Looks other players share through a server with SkinSet; dropped unless the player allows sharing.
 		ClientPlayNetworking.registerGlobalReceiver(LookPayload.TYPE, (payload, context) -> LookSharing.received(payload.frame()));
+
+		// Packs bring skin and cape collections: after every resource reload the next lookup scans them again.
+		ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(
+				Identifier.fromNamespaceAndPath("skinset", "pack_collections"),
+				(ResourceManagerReloadListener) manager -> PackCollections.invalidate());
 
 		ScreenEvents.AFTER_INIT.register(ScreenHooks::screenInit);
 	}

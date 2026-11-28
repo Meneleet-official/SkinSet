@@ -34,6 +34,8 @@ final class ImportReviewScreen extends Screen {
 		boolean unreadable;
 		/** Goes into the library when the list is confirmed. */
 		boolean chosen;
+		/** The library has this picture already: starts out not chosen and carries the "twice" icon. */
+		boolean have;
 
 		Item(SkinSources.Fetched f) {
 			this.name = f.name() == null || f.name().isBlank() ? "Skin" : f.name();
@@ -53,6 +55,7 @@ final class ImportReviewScreen extends Screen {
 	private Ui.FlatEditBox name;
 	private Button classic;
 	private Button slim;
+	private Ui.Choice<String> modelChoice;
 	private Button chooseAll;
 	private Button importButton;
 	private LookPreview preview;
@@ -83,6 +86,21 @@ final class ImportReviewScreen extends Screen {
 		current = items.isEmpty() ? null : items.get(0);
 	}
 
+	/**
+	 * What another app keeps: the new skins start out chosen, those the library already has ({@code have}, by identity)
+	 * do not and are marked as such.
+	 */
+	ImportReviewScreen(Screen back, Screen done, List<SkinSources.Fetched> fetched, AddSkinScreen.Importer importer, Component notice,
+			java.util.Set<SkinSources.Fetched> have) {
+		this(back, done, fetched, importer, notice, true);
+		for (int i = 0; i < fetched.size(); i++) {
+			if (have.contains(fetched.get(i))) {
+				items.get(i).have = true;
+				items.get(i).chosen = false;
+			}
+		}
+	}
+
 	@Override
 	protected void init() {
 		leftWidth = Chrome.stageWidth(this);
@@ -98,9 +116,12 @@ final class ImportReviewScreen extends Screen {
 		int inner = leftWidth - 2 * 12;
 		// The name and the buttons form a dock fixed to the bottom of the panel; the preview takes what is left above.
 		dockTop = bottom - 8 - 44;
-		int previewHeight = Math.max(60, Math.min(190, dockTop - 24 - top - 16));
+		// On a small screen (a big interface scale) the mannequin shrinks to end above the dock, never over the name field.
+		boolean tight = dockTop - 24 - top - 16 < 60;
+		int previewHeight = tight ? Math.max(20, dockTop - 29 - 2 - top - 2) : Math.max(60, Math.min(Chrome.PREVIEW_MAX, dockTop - 24 - top - 16));
+		previewHeight = Math.min(previewHeight, (leftWidth - 2 * Chrome.PAD) * 4 / 3); // never wider than the stage
 		int previewWidth = previewHeight * 3 / 4;
-		int blockTop = top + Math.max(8, (dockTop - 24 - top - previewHeight) / 2);
+		int blockTop = tight ? top + 2 : top + Math.max(8, (dockTop - 24 - top - previewHeight) / 2);
 		preview = addRenderableWidget(new LookPreview(previewWidth, previewHeight, -35f, this::look).followHead().playful());
 		preview.setX((leftWidth - previewWidth) / 2);
 		preview.setY(blockTop);
@@ -115,13 +136,12 @@ final class ImportReviewScreen extends Screen {
 			}
 		});
 		y = dockTop;
-		int half = (inner - 4) / 2;
-		classic = Ui.button(Component.translatable("skinset.model.wide"), Ui.Style.TAB, b -> setModel("wide"));
-		classic.setRectangle(half, 20, 12, y);
-		addRenderableWidget(classic);
-		slim = Ui.button(Component.translatable("skinset.model.slim"), Ui.Style.TAB, b -> setModel("slim"));
-		slim.setRectangle(inner - half - 4, 20, 12 + half + 4, y);
-		addRenderableWidget(slim);
+		modelChoice = new Ui.Choice<>(List.of("wide", "slim"),
+				m -> Component.translatable(m.equals("wide") ? "skinset.model.wide" : "skinset.model.slim"),
+				() -> current == null ? null : current.model, this::setModel);
+		modelChoice.layout(12, y, inner, 20).addTo(this::addRenderableWidget);
+		classic = modelChoice.button("wide");
+		slim = modelChoice.button("slim");
 		chooseAll = Chrome.button("skinset.review.all", b -> {
 			boolean all = allChosen();
 			items.forEach(i -> i.chosen = !all);
@@ -156,8 +176,8 @@ final class ImportReviewScreen extends Screen {
 		importButton.setMessage(Component.translatable("skinset.review.import", chosen.size()));
 		importButton.active = !chosen.isEmpty() && chosen.stream().noneMatch(i -> i.name.isBlank());
 		chooseAll.setMessage(Component.translatable(allChosen() ? "skinset.review.none" : "skinset.review.all"));
-		Ui.text(g, font, notice != null ? notice : Component.translatable("skinset.review.hint"), Chrome.PAD, Chrome.footerTop(this) + (Chrome.FOOTER - 8) / 2,
-				importButton.getX() - 2 * Chrome.PAD, notice != null ? 0xFFFFC857 : Ui.DIM);
+		Chrome.hint(g, font, this, notice != null ? notice : Component.translatable("skinset.review.hint"), Chrome.PAD, importButton.getX() - Chrome.PAD,
+				notice != null ? Ui.WARN : Ui.DIM);
 	}
 
 	private List<Item> chosen() {
@@ -175,10 +195,7 @@ final class ImportReviewScreen extends Screen {
 		name.setValue(item == null ? "" : item.name);
 		setting = false;
 		name.setEditable(item != null);
-		classic.active = item != null;
-		slim.active = item != null;
-		((Ui.FlatButton) classic).setSelected(item != null && item.model.equals("wide"));
-		((Ui.FlatButton) slim).setSelected(item != null && item.model.equals("slim"));
+		modelChoice.setActive(item != null);
 	}
 
 	private void setModel(String model) {
@@ -304,16 +321,15 @@ final class ImportReviewScreen extends Screen {
 				hovered = item;
 			}
 			drawStates(g, x, y, w, h, isCurrent, item.chosen, false, true, hover);
-			if (hover) {
-				g.fill(x + 1, y + h - 2, x + w - 1, y + h - 1, Ui.accent());
-			}
+			drawMarks(g, x, y, true, item.chosen, false, false, false, item.have);
 			Identifier tex = textureOf(item);
 			if (tex != null) {
 				figure.draw(g, tex, "slim".equals(item.model), x, w, y + 6, y + h - 28, hover);
 			}
-			g.centeredText(font, fit(item.name.isBlank() ? "?" : item.name, w - 8), x + w / 2, y + h - 24, hover ? Ui.accent() : isCurrent ? ACCENT : MUTED);
-			g.centeredText(font, Component.translatable("slim".equals(item.model) ? "skinset.model.slim" : "skinset.model.wide"),
-					x + w / 2, y + h - 13, MUTED);
+			Ui.centered(g, font, Component.literal(item.name.isBlank() ? "?" : item.name), x + w / 2, y + h - 24, w - 8,
+					nameColor(false, isCurrent, item.chosen, hover));
+			Ui.centeredText(g, font, Component.translatable("slim".equals(item.model) ? "skinset.model.slim" : "skinset.model.wide"),
+					x + w / 2, y + h - 13, Ui.DIM);
 		}
 	}
 }

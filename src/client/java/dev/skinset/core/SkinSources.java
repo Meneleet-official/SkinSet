@@ -56,6 +56,9 @@ public final class SkinSources {
 
 	public static Fetched fromFile(Path file) throws SkinException {
 		try {
+			if (!Files.isRegularFile(file)) { // a folder, a device or a pipe is never read as a skin
+				throw new SkinException("skinset.error.file");
+			}
 			if (Files.size(file) > SkinImages.MAX_BYTES) {
 				throw new SkinException("skinset.error.too_large");
 			}

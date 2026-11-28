@@ -1,0 +1,12 @@
+{
+	"required": false,
+	"package": "dev.skinset.mixin",
+	"compatibilityLevel": "JAVA_21",
+	"client": [
+		"AbstractClientPlayerAccess",
+		"ClientPacketListenerMixin"
+	],
+	"injectors": {
+		"defaultRequire": 0
+	}
+}

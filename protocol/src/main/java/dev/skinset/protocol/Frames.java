@@ -2,6 +2,7 @@ package dev.skinset.protocol;
 
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 /**
@@ -13,8 +14,12 @@ import java.util.UUID;
  * REMOTE (server to client)  : version, 4, uuid(16), flags, skinLen(int), skin, [capeLen(int), cape]
  * GONE   (server to client)  : version, 5, uuid(16)
  * APPLIED (client to server) : version, 6   (the player has just applied a new skin to their Mojang account)
+ * CAPS   (server to client)  : version, 7, flags   (answer to HELLO; bit 0 relay on, bit 1 server refreshes skins from Mojang, bit 2 server accepts SIGNED_TEXTURES)
+ * REFRESH (server to client) : version, 8, outcome (0 shown, 1 gave up, 2 not possible, 3 disabled)
+ * SIGNED_TEXTURES (client to server) : version, 9, valueLen(u16), value(utf8), sigLen(u16), sig(utf8)   (the player's signed Mojang textures property; at most 8 KB in all)
  * flags: bit 0 slim, bit 1 cape follows, bit 2 hide cape
  * </pre>
+ * A client ignores server frames of a type it does not know ({@link Unknown}); a server rejects unknown client frames.
  * The player in a REMOTE or GONE frame is always the one the server saw, never one the sender claimed.
  */
 public final class Frames {
@@ -24,12 +29,50 @@ public final class Frames {
 	private static final int REMOTE = 4;
 	private static final int GONE = 5;
 	private static final int APPLIED = 6;
+	private static final int CAPS = 7;
+	private static final int REFRESH = 8;
+	private static final int SIGNED_TEXTURES = 9;
+	/** The whole SIGNED_TEXTURES frame, header included, is at most this long. */
+	public static final int MAX_SIGNED_FRAME = 8 * 1024;
+
+	private static final int CAPS_RELAY = 1;
+	private static final int CAPS_REFRESH = 2;
+	private static final int CAPS_SIGNED = 4;
 
 	private static final int SLIM = 1;
 	private static final int CAPE = 2;
 	private static final int HIDE_CAPE = 4;
 
-	public sealed interface Message permits Hello, Share, Stop, Applied, Remote, Gone {
+	public sealed interface Message permits Hello, Share, Stop, Applied, Remote, Gone, Caps, Refresh, SignedTextures, Unknown {
+	}
+
+	/** How a server's attempt to show a player's new skin to everyone ended. */
+	public enum Outcome {
+		SHOWN,
+		GAVE_UP,
+		NOT_POSSIBLE,
+		DISABLED
+	}
+
+	/**
+	 * What this server does: {@code relay} shares looks between SkinSet players, {@code refresh} updates skins from Mojang for the rest,
+	 * {@code signed} accepts the player's own signed textures property (SIGNED_TEXTURES).
+	 */
+	public record Caps(boolean relay, boolean refresh, boolean signed) implements Message {
+		public Caps(boolean relay, boolean refresh) {
+			this(relay, refresh, false);
+		}
+	}
+
+	/** The textures property (base64 value and its signature) a client got from Mojang; the server must verify it before use. */
+	public record SignedTextures(String value, String signature) implements Message {
+	}
+
+	public record Refresh(Outcome outcome) implements Message {
+	}
+
+	/** A server frame of a type this client does not know (a newer server): to be ignored without a warning. */
+	public record Unknown(int type) implements Message {
 	}
 
 	public record Hello() implements Message {
@@ -66,6 +109,36 @@ public final class Frames {
 
 	public static byte[] applied() {
 		return new byte[]{Protocol.VERSION, APPLIED};
+	}
+
+	public static byte[] caps(boolean relay, boolean refresh) {
+		return caps(relay, refresh, false);
+	}
+
+	public static byte[] caps(boolean relay, boolean refresh, boolean signed) {
+		return new byte[]{Protocol.VERSION, CAPS,
+				(byte) ((relay ? CAPS_RELAY : 0) | (refresh ? CAPS_REFRESH : 0) | (signed ? CAPS_SIGNED : 0))};
+	}
+
+	/** @throws IllegalArgumentException when a part is null or too long for the frame (8 KB in all) */
+	public static byte[] signedTextures(String value, String signature) {
+		if (value == null || signature == null) {
+			throw new IllegalArgumentException("textures");
+		}
+		byte[] v = value.getBytes(StandardCharsets.UTF_8);
+		byte[] g = signature.getBytes(StandardCharsets.UTF_8);
+		int total = 2 + 2 + v.length + 2 + g.length;
+		if (v.length > 0xFFFF || g.length > 0xFFFF || total > MAX_SIGNED_FRAME) {
+			throw new IllegalArgumentException("textures too long");
+		}
+		ByteBuffer b = ByteBuffer.allocate(total);
+		b.put((byte) Protocol.VERSION).put((byte) SIGNED_TEXTURES);
+		b.putShort((short) v.length).put(v).putShort((short) g.length).put(g);
+		return b.array();
+	}
+
+	public static byte[] refresh(Outcome outcome) {
+		return new byte[]{Protocol.VERSION, REFRESH, (byte) outcome.ordinal()};
 	}
 
 	public static byte[] stop() {
@@ -133,6 +206,7 @@ public final class Frames {
 					case STOP -> new Stop();
 					case APPLIED -> new Applied();
 					case SHARE -> new Share(readLook(b));
+					case SIGNED_TEXTURES -> readSigned(data, b);
 					default -> throw new BadFrame("type " + type);
 				};
 			}
@@ -142,10 +216,55 @@ public final class Frames {
 					yield new Remote(who, readLook(b));
 				}
 				case GONE -> new Gone(readUuid(b));
-				default -> throw new BadFrame("type " + type);
+				case CAPS -> {
+					int flags = b.get();
+					done(b);
+					yield new Caps((flags & CAPS_RELAY) != 0, (flags & CAPS_REFRESH) != 0, (flags & CAPS_SIGNED) != 0);
+				}
+				case REFRESH -> {
+					int code = b.get();
+					done(b);
+					Outcome[] all = Outcome.values();
+					if (code < 0 || code >= all.length) {
+						throw new BadFrame("outcome " + code);
+					}
+					yield new Refresh(all[code]);
+				}
+				default -> {
+					if (type > SIGNED_TEXTURES) {
+						yield new Unknown(type);
+					}
+					throw new BadFrame("type " + type);
+				}
 			};
 		} catch (BufferUnderflowException e) {
 			throw new BadFrame("truncated");
+		}
+	}
+
+	private static Message readSigned(byte[] data, ByteBuffer b) throws BadFrame {
+		if (data.length > MAX_SIGNED_FRAME) {
+			throw new BadFrame("frame size");
+		}
+		String value = text(b);
+		String signature = text(b);
+		done(b);
+		return new SignedTextures(value, signature);
+	}
+
+	private static String text(ByteBuffer b) throws BadFrame {
+		int length = b.getShort() & 0xFFFF;
+		if (length > b.remaining()) {
+			throw new BadFrame("length " + length);
+		}
+		byte[] out = new byte[length];
+		b.get(out);
+		return new String(out, StandardCharsets.UTF_8);
+	}
+
+	private static void done(ByteBuffer b) throws BadFrame {
+		if (b.hasRemaining()) {
+			throw new BadFrame("trailing bytes");
 		}
 	}
 

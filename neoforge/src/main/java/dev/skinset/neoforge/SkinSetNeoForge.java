@@ -14,6 +14,10 @@ public final class SkinSetNeoForge {
 		NeoRelay.init();
 		NeoForge.EVENT_BUS.addListener(NeoRelay::loggedIn);
 		NeoForge.EVENT_BUS.addListener(NeoRelay::loggedOut);
+		NeoForge.EVENT_BUS.addListener(NeoRelay::started);
+		NeoForge.EVENT_BUS.addListener(NeoRelay::stopping);
+		NeoForge.EVENT_BUS.addListener(NeoRelay::tick);
+		NeoForge.EVENT_BUS.addListener(NeoRelay::commands);
 	}
 
 	private static void registerPayloads(RegisterPayloadHandlersEvent event) {

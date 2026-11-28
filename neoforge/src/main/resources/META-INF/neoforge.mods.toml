@@ -8,7 +8,7 @@ modId = "skinset"
 version = "${version}"
 displayName = "SkinSet"
 displayURL = "https://github.com/Meneleet-official/SkinSet"
-iconFile = "assets/skinset/icon.png"
+logoFile = "assets/skinset/icon.png"
 authors = "meneleet, macronux"
 description = '''
 A clean, in-game skin manager. No accounts, no ads, no telemetry.
@@ -16,7 +16,13 @@ On a server with SkinSet, players see each other's looks at once.
 '''
 
 [[mixins]]
+config = "skinset.mixins.json"
+
+[[mixins]]
 config = "skinset.client.mixins.json"
+
+[[mixins]]
+config = "skinset.client.refresh.mixins.json"
 
 [[mixins]]
 config = "skinset.neoforge.mixins.json"
@@ -24,13 +30,13 @@ config = "skinset.neoforge.mixins.json"
 [[dependencies.skinset]]
 modId = "neoforge"
 type = "required"
-versionRange = "[26.3,)"
+versionRange = "[26.3,26.4)"
 ordering = "NONE"
 side = "BOTH"
 
 [[dependencies.skinset]]
 modId = "minecraft"
 type = "required"
-versionRange = "[26.3,)"
+versionRange = "[26.3,26.4)"
 ordering = "NONE"
 side = "BOTH"

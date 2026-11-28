@@ -2,14 +2,19 @@ package dev.skinset.protocol;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+
+import dev.skinset.refresh.SessionProfile;
 
 /**
  * The server's side of the channel, with no Minecraft in it: remembers what each SkinSet player wears (in memory only,
- * gone when they leave), tells the others at once, and brings a player who just joined up to date.
+ * gone when they leave; only an admin's hiding of a player outlives that), tells the others at once, and brings a player who just joined up to date.
  * The player of every look is the connection it came from, so nobody can wear a look as someone else.
  */
 public final class Relay {
@@ -26,36 +31,96 @@ public final class Relay {
 		IGNORED,
 		/** Malformed or unacceptable look. */
 		BAD,
-		/** Too soon after this player's last look. */
+		/** Too soon after this player's last look (a look is kept and sent by {@link #tick}) or last "applied". */
 		RATE_LIMITED
 	}
 
 	private static final class Member {
 		Peer peer;
 		boolean aware;
+		/** True once a valid frame came from this connection: the client has SkinSet (also with sharing off). */
+		boolean mod;
+		/** When CAPS was last sent to this connection (after a send that worked), or MIN_VALUE. */
+		long capsAt = Long.MIN_VALUE;
+		/** False while only a frame has come and the server has not yet called {@link #join}. */
+		boolean joined;
+		long seenAt;
 		Look look;
+		/** A look that arrived too soon after the last one: sent when the interval has passed, the newest wins. */
+		Look pending;
 		long lastShare = Long.MIN_VALUE;
-		long lastApplied = Long.MIN_VALUE;
 
-		Member(Peer peer) {
+		Member(Peer peer, boolean joined, long seenAt) {
 			this.peer = peer;
+			this.joined = joined;
+			this.seenAt = seenAt;
 		}
 	}
 
-	/** A player can ask for a refresh of their skin from Mojang this often at most. */
-	private static final long APPLIED_COOLDOWN_MILLIS = 15_000;
+	/** Default of {@link #appliedCooldownMillis}: a player can ask for a refresh of their skin from Mojang this often at most, also across a rejoin. */
+	public static final long DEFAULT_APPLIED_COOLDOWN_MILLIS = 4_000;
+	/** A player's signed textures are taken this often at most (frames sooner than this are dropped). */
+	private static final long SIGNED_SPACING_MILLIS = 1_000;
+	/** A frame from a player who has not joined (or just left) is kept this long, then forgotten. */
+	private static final long GHOST_MILLIS = 30_000;
+	/** HELLO is answered with CAPS at most this often per player, so a client that repeats HELLO cannot make the server flood it. */
+	private static final long CAPS_SPACING_MILLIS = 2_000;
+	private static final long UNSTAMPED = Long.MIN_VALUE;
 
 	private final Map<UUID, Member> members = new HashMap<>();
+	/** When each player last applied a skin; outlives the member. */
+	private final Map<UUID, Long> appliedAt = new HashMap<>();
+	/** Players who left; their late frames are dropped. The value is the time of the first call after they left. */
+	private final Map<UUID, Long> left = new HashMap<>();
+	/** Players whose "applied" came too soon: handled by {@link #tick} when their cooldown has passed. */
+	private final Set<UUID> pendingApplied = new HashSet<>();
+	/** Hidden by an admin: stays across a leave and a rejoin, until {@link #show} or a restart (memory only). */
+	private final Set<UUID> hidden = new HashSet<>();
 	private volatile boolean enabled;
+	private volatile boolean refresh;
+	private volatile boolean signed;
 	private volatile long minIntervalMillis;
+	private volatile long appliedCooldownMillis = DEFAULT_APPLIED_COOLDOWN_MILLIS;
+	/** When each player's last SIGNED_TEXTURES was taken; forgotten with {@link #prune}. */
+	private final Map<UUID, Long> signedAt = new HashMap<>();
+	private volatile BiConsumer<UUID, SessionProfile> onSigned = (id, profile) -> {
+	};
 	private volatile Consumer<UUID> onApplied = id -> {
 	};
 	private volatile Consumer<UUID> onAware = id -> {
 	};
 
 	public Relay(boolean enabled, long minIntervalMillis) {
+		this(enabled, false, minIntervalMillis);
+	}
+
+	/** {@code refresh}: this server updates the skin of players without the mod from Mojang (told to clients in CAPS). */
+	public Relay(boolean enabled, boolean refresh, long minIntervalMillis) {
 		this.enabled = enabled;
+		this.refresh = refresh;
 		this.minIntervalMillis = minIntervalMillis;
+	}
+
+	/** {@code signed}: this server takes the player's signed textures (told to clients in CAPS; set together with {@code refresh}). */
+	public Relay(boolean enabled, boolean refresh, boolean signed, long minIntervalMillis) {
+		this(enabled, refresh, minIntervalMillis);
+		this.signed = signed;
+	}
+
+	public Relay(boolean enabled, boolean refresh, boolean signed, long minIntervalMillis, long appliedCooldownMillis) {
+		this(enabled, refresh, signed, minIntervalMillis);
+		this.appliedCooldownMillis = Math.max(0, appliedCooldownMillis);
+	}
+
+	/** Sets how long a player must wait between two "applied" (default {@link #DEFAULT_APPLIED_COOLDOWN_MILLIS}). */
+	public void configure(long appliedCooldownMillis) {
+		this.appliedCooldownMillis = Math.max(0, appliedCooldownMillis);
+	}
+
+	public void configure(boolean enabled, boolean refresh, boolean signed, long minIntervalMillis, long appliedCooldownMillis) {
+		configure(enabled, refresh, minIntervalMillis);
+		this.signed = signed;
+		configure(appliedCooldownMillis);
 	}
 
 	public void configure(boolean enabled, long minIntervalMillis) {
@@ -63,9 +128,23 @@ public final class Relay {
 		this.minIntervalMillis = minIntervalMillis;
 	}
 
+	public void configure(boolean enabled, boolean refresh, long minIntervalMillis) {
+		this.enabled = enabled;
+		this.refresh = refresh;
+		this.minIntervalMillis = minIntervalMillis;
+	}
+
 	/** Called (on the thread that handles frames) when a player says they applied a new skin to their account. */
 	public void onApplied(Consumer<UUID> listener) {
 		this.onApplied = listener;
+	}
+
+	/**
+	 * Called (on the thread that handles frames) with the signed textures a player sent. The player is the connection's, never
+	 * one the frame names. The profile is NOT verified here: the listener must check the signature and the owner.
+	 */
+	public void onSigned(BiConsumer<UUID, SessionProfile> listener) {
+		this.onSigned = listener;
 	}
 
 	/** Called when a player is first known to have SkinSet (said hello or shared a look). */
@@ -75,69 +154,238 @@ public final class Relay {
 
 	/** A player joined. If their first frame came before this call, what it said is kept. */
 	public synchronized void join(Peer peer) {
+		left.remove(peer.id());
 		Member known = members.get(peer.id());
 		if (known == null) {
-			members.put(peer.id(), new Member(peer));
+			members.put(peer.id(), new Member(peer, true, 0));
 		} else {
 			known.peer = peer;
+			known.joined = true;
 		}
 	}
 
+	/** A player left. Their frames are dropped for the next 30 seconds (counted from the next call that has a clock). */
 	public synchronized void leave(UUID id) {
+		forget(id);
+		left.put(id, UNSTAMPED);
+	}
+
+	/** Same as {@link #leave(UUID)}, with the clock of {@link #handle}, so the 30 seconds start now. */
+	public synchronized void leave(UUID id, long now) {
+		forget(id);
+		left.put(id, now);
+	}
+
+	private void forget(UUID id) {
+		pendingApplied.remove(id);
+		signedAt.remove(id);
 		Member gone = members.remove(id);
 		if (gone != null && gone.look != null) {
 			broadcast(Frames.gone(id), id);
 		}
 	}
 
-	/** What the server got from {@code from} on the channel. {@code now} is the clock in milliseconds. */
+	/** What the server got from {@code from} on the channel (signed textures are taken even with sharing off, like "applied"). {@code now} is the clock in milliseconds. */
 	public synchronized Result handle(Peer from, byte[] data, long now) {
-		if (!enabled) {
-			return Result.IGNORED;
-		}
-		Member member = members.get(from.id());
-		if (member == null) {
-			member = new Member(from);
-			members.put(from.id(), member);
+		stamp(now);
+		if (left.containsKey(from.id())) {
+			return Result.IGNORED; // a late frame of a player who has left must not bring them back as a ghost
 		}
 		Frames.Message message;
 		try {
 			message = Frames.fromClient(data);
 		} catch (Frames.BadFrame e) {
+			if (!enabled) {
+				return Result.IGNORED;
+			}
+			touch(from, now);
 			return e.getMessage().startsWith("version") ? Result.IGNORED : Result.BAD;
 		}
+		// With sharing off, only "hello" (answered with the capabilities) and "applied" are still heard: showing the
+		// new account skin to everyone needs no sharing; the same holds for the signed textures (never from a hidden player).
+		if (!enabled && !(message instanceof Frames.Hello) && !(message instanceof Frames.Applied)
+				&& !(message instanceof Frames.SignedTextures)) {
+			return Result.IGNORED;
+		}
+		if (message instanceof Frames.SignedTextures && hidden.contains(from.id())) {
+			return Result.IGNORED;
+		}
+		Member member = touch(from, now);
+		member.mod = true;
 		switch (message) {
 			case Frames.Hello ignored -> {
-				becomeAware(member);
+				sendCaps(member, now);
+				if (enabled) {
+					becomeAware(member);
+				}
 			}
 			case Frames.Share share -> {
+				if (hidden.contains(from.id())) {
+					member.pending = null;
+					return Result.IGNORED;
+				}
+				if (share.look().equals(member.look)) {
+					member.pending = null;
+					becomeAware(member);
+					return Result.OK;
+				}
 				if (member.lastShare != Long.MIN_VALUE && now - member.lastShare < minIntervalMillis) {
+					member.pending = share.look();
 					return Result.RATE_LIMITED;
 				}
-				member.lastShare = now;
-				member.look = share.look();
-				becomeAware(member);
-				broadcast(Frames.remote(from.id(), share.look()), from.id());
+				member.pending = null;
+				publish(member, share.look(), now);
 			}
 			case Frames.Stop ignored -> {
+				member.pending = null;
 				if (member.look != null) {
 					member.look = null;
 					broadcast(Frames.gone(from.id()), from.id());
 				}
 			}
 			case Frames.Applied ignored -> {
-				if (now - member.lastApplied >= APPLIED_COOLDOWN_MILLIS || member.lastApplied == Long.MIN_VALUE) {
-					member.lastApplied = now;
+				if (hidden.contains(from.id())) {
+					pendingApplied.remove(from.id());
+					return Result.IGNORED;
+				}
+				Long last = appliedAt.get(from.id());
+				if (last == null || now - last >= appliedCooldownMillis) {
+					pendingApplied.remove(from.id());
+					appliedAt.put(from.id(), now);
 					onApplied.accept(from.id());
 				} else {
+					pendingApplied.add(from.id()); // not lost: tick handles it when the cooldown has passed
 					return Result.RATE_LIMITED;
 				}
+			}
+			case Frames.SignedTextures textures -> {
+				if (!member.joined) {
+					return Result.IGNORED; // the server has not told us this player joined yet
+				}
+				Long last = signedAt.get(from.id());
+				if (last != null && now - last < SIGNED_SPACING_MILLIS) {
+					return Result.RATE_LIMITED;
+				}
+				signedAt.put(from.id(), now);
+				onSigned.accept(from.id(), new SessionProfile(textures.value(), textures.signature()));
 			}
 			default -> {
 				return Result.IGNORED;
 			}
 		}
 		return Result.OK;
+	}
+
+	private Member touch(Peer from, long now) {
+		Member member = members.get(from.id());
+		if (member == null) {
+			member = new Member(from, false, now);
+			members.put(from.id(), member);
+		}
+		if (!member.joined) {
+			member.seenAt = now;
+		}
+		return member;
+	}
+
+	private void publish(Member member, Look look, long now) {
+		member.lastShare = now;
+		member.look = look;
+		becomeAware(member);
+		broadcast(Frames.remote(member.peer.id(), look), member.peer.id());
+	}
+
+	/** Answers every HELLO, but not more than once per {@link #CAPS_SPACING_MILLIS}; counted as sent only when the send worked. */
+	private void sendCaps(Member member, long now) {
+		if (member.capsAt != Long.MIN_VALUE && now - member.capsAt < CAPS_SPACING_MILLIS) {
+			return;
+		}
+		try {
+			member.peer.send(Frames.caps(enabled, refresh, signed));
+			member.capsAt = now;
+		} catch (RuntimeException ignored) {
+			// A connection that cannot take it now: the client says HELLO again and gets CAPS then.
+		}
+	}
+
+	/**
+	 * Call about once a second: sends looks and handles "applied" notes that were held back, forgets players who never joined,
+	 * and forgets cooldowns and left players whose time has passed.
+	 */
+	public synchronized void tick(long now) {
+		stamp(now);
+		if (enabled) {
+			for (Member member : new ArrayList<>(members.values())) {
+				if (member.pending != null && !hidden.contains(member.peer.id())
+						&& (member.lastShare == Long.MIN_VALUE || now - member.lastShare >= minIntervalMillis)) {
+					Look look = member.pending;
+					member.pending = null;
+					publish(member, look, now);
+				}
+			}
+		}
+		for (UUID id : new ArrayList<>(pendingApplied)) {
+			Long last = appliedAt.get(id);
+			if (hidden.contains(id)) {
+				pendingApplied.remove(id);
+			} else if (last == null || now - last >= appliedCooldownMillis) {
+				pendingApplied.remove(id);
+				appliedAt.put(id, now);
+				onApplied.accept(id);
+			}
+		}
+		prune(now);
+	}
+
+	/** Forgets what is no longer needed. Also done by {@link #tick}. */
+	public synchronized void prune(long now) {
+		stamp(now);
+		signedAt.values().removeIf(at -> now - at >= SIGNED_SPACING_MILLIS);
+		appliedAt.values().removeIf(at -> now - at >= appliedCooldownMillis);
+		left.values().removeIf(at -> now - at >= GHOST_MILLIS);
+		for (Member member : new ArrayList<>(members.values())) {
+			if (!member.joined && now - member.seenAt > GHOST_MILLIS) {
+				members.remove(member.peer.id());
+				pendingApplied.remove(member.peer.id());
+				if (member.look != null) {
+					broadcast(Frames.gone(member.peer.id()), member.peer.id());
+				}
+			}
+		}
+	}
+
+	/** Gives the players who left through {@link #leave(UUID)} the time of the first call after it. */
+	private void stamp(long now) {
+		if (!left.isEmpty()) {
+			left.replaceAll((id, at) -> at == UNSTAMPED ? now : at);
+		}
+	}
+
+	/**
+	 * Admin: hides this player's look from everyone and drops what they share (and their "applied") until {@link #show}
+	 * or a server restart. It survives the player leaving and joining again.
+	 */
+	public synchronized void hide(UUID id) {
+		hidden.add(id);
+		pendingApplied.remove(id);
+		Member member = members.get(id);
+		if (member != null) {
+			member.pending = null;
+			if (member.look != null) {
+				member.look = null;
+				broadcast(Frames.gone(id), id);
+			}
+		}
+	}
+
+	/** Admin: lets this player share again (they have to share again to be seen). */
+	public synchronized void show(UUID id) {
+		hidden.remove(id);
+	}
+
+	/** The players hidden by an admin. */
+	public synchronized Set<UUID> hidden() {
+		return new HashSet<>(hidden);
 	}
 
 	/** A player who has said hello (or shared) is told what the others wear, once. */
@@ -169,6 +417,12 @@ public final class Relay {
 		} catch (RuntimeException ignored) {
 			// A player whose connection is closing must not stop the others from getting the frame.
 		}
+	}
+
+	/** True if this player's client has sent a valid SkinSet frame (HELLO or other) on this connection. */
+	public synchronized boolean hasMod(UUID id) {
+		Member member = members.get(id);
+		return member != null && member.mod;
 	}
 
 	/** For tests and the admin command: how many players currently share a look. */

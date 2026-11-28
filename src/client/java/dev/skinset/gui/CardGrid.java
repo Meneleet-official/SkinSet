@@ -19,6 +19,12 @@ import java.util.List;
 abstract class CardGrid extends AbstractWidget {
 	static final int GAP = 6;
 	static final int BAR = 6;
+	/**
+	 * How far the fade at the top and bottom of the list reaches, and how much it darkens at the very edge: no more than a
+	 * card's own background, so the cut cards sink softly into the glass of the panel instead of under a dark band.
+	 */
+	private static final int FADE = 12;
+	private static final int FADE_ALPHA = 0x48;
 	static final int CARD = Ui.ROW;
 	static final int CARD_HOVER = Ui.CONTROL;
 	static final int ACCENT = 0xFFFFFFFF;
@@ -99,9 +105,9 @@ abstract class CardGrid extends AbstractWidget {
 		scrollTarget = 0;
 	}
 
-	/** Cards per row chosen by the player; 0 = as many as fit. */
-	int fixedColumns() {
-		return 0;
+	/** The card size chosen by the player: 0 = Auto, 1 to 4 = small to huge. */
+	int cardSize() {
+		return dev.skinset.core.Settings.get().cardSize();
 	}
 
 	/** Right click on the empty space between or after the cards (screen coordinates). */
@@ -113,24 +119,43 @@ abstract class CardGrid extends AbstractWidget {
 	protected double clickY;
 	private int cols = 1;
 
+	/** What the metrics were worked out for: they are redone only when the grid's size or the card size setting changes. */
+	private int metricsW = -1;
+	private int metricsH = -1;
+	private int metricsSize = -1;
+
 	private void layoutMetrics() {
+		int size = cardSize();
+		if (metricsW == getWidth() && metricsH == getHeight() && metricsSize == size) {
+			return;
+		}
+		metricsW = getWidth();
+		metricsH = getHeight();
+		metricsSize = size;
 		int usable = getWidth() - BAR - 2;
-		int fixed = fixedColumns();
-		if (fixed > 0) {
-			cols = Math.max(1, Math.min(fixed, (usable + GAP) / (24 + GAP))); // never narrower than 24
-			cardW = Math.max(24, Math.min(132, (usable - (cols - 1) * GAP) / cols));
+		if (size > 0) {
+			// A size is a width the cards start from: as many as fit, then stretched so that the row ends where the panel does.
+			cols = dev.skinset.core.CardSizes.columns(size, usable, GAP);
+			cardW = Math.max(24, (usable - (cols - 1) * GAP) / cols);
 			// A whole card must fit the grid's height, whatever the window size.
 			int scale = Math.max(1, Math.min(6, Math.min((cardW - 20) / 16, (getHeight() - 28) / 32)));
-			cardH = 32 * scale + 28;
+			cardH = fitHeight(32 * scale + 28);
 			return;
 		}
 		// Pick the figure scale so at least two rows fit, then size cards around a whole figure plus a name line.
-		int scale = Math.max(2, Math.min(4, ((getHeight() - GAP) / 2 - 28) / 32));
+		int scale = Math.max(1, Math.min(4, ((getHeight() - GAP) / 2 - 28) / 32));
 		int minW = 16 * scale + 20;
 		int fit = Math.max(1, (usable + GAP) / (minW + GAP));
-		cardW = Math.min(minW + 16, (usable - (fit - 1) * GAP) / fit);
-		cardH = 32 * scale + 28;
+		// The cards share the whole width, so the row ends where the panel does at every window size.
+		int share = (usable - (fit - 1) * GAP) / fit;
+		cardW = fit >= 2 ? share : Math.min(minW + 16, share);
+		cardH = fitHeight(32 * scale + 28);
 		cols = Math.max(1, (getWidth() - BAR - 2 + GAP) / (cardW + GAP));
+	}
+
+	/** A card is never taller than the grid (a very low window): the whole card stays visible. */
+	private int fitHeight(int h) {
+		return getHeight() > 0 ? Math.min(h, getHeight()) : h;
 	}
 
 	final int cardW() {
@@ -218,8 +243,7 @@ abstract class CardGrid extends AbstractWidget {
 				continue;
 			}
 			boolean hover = inside && mouseX >= x && mouseX < x + cardW && mouseY >= y && mouseY < y + cardH;
-			g.fill(x, y, x + cardW, y + cardH, hover ? CARD_HOVER : CARD);
-			g.outline(x, y, cardW, cardH, hover ? 0x66FFFFFF : 0x18FFFFFF);
+			drawCardBase(g, x, y, cardW, cardH, hover);
 			drawCard(g, cell, x, y, cardW, cardH, hover);
 		}
 		if (barVisible()) {
@@ -229,6 +253,35 @@ abstract class CardGrid extends AbstractWidget {
 			g.fill(bx + BAR - 1, thumbY(), bx + BAR, thumbY() + thumbHeight(), 0xFF808080);
 		}
 		g.disableScissor();
+		fadeEdges(g);
+	}
+
+	/** Cards that run past the top or the bottom melt into the panel instead of being cut off by a hard line. */
+	private void fadeEdges(GuiGraphicsExtractor g) {
+		int max = contentHeight() - getHeight();
+		if (max <= 0) {
+			return;
+		}
+		int fade = Math.min(FADE, getHeight() / 6);
+		int right = getX() + getWidth() - BAR - 2; // the scrollbar stays clear
+		g.nextStratum(); // above whatever the cards drew, the figures included
+		// The veil comes in over the first pixels of scrolling, so it does not pop in, and is gone at the very top and bottom.
+		double topCut = Math.min(1, scroll / fade);
+		double bottomCut = Math.min(1, (max - scroll) / fade);
+		// One line at a time with an eased curve: the veil starts imperceptibly and only thickens right at the edge.
+		for (int i = 0; i < fade; i++) {
+			double t = 1 - (i + 0.5) / fade; // 1 at the edge, 0 where the fade ends
+			int alpha = (int) Math.round(FADE_ALPHA * t * t);
+			if (alpha <= 0) {
+				continue;
+			}
+			if (topCut > 0) {
+				g.fill(getX(), getY() + i, right, getY() + i + 1, (int) Math.round(alpha * topCut) << 24);
+			}
+			if (bottomCut > 0) {
+				g.fill(getX(), getY() + getHeight() - 1 - i, right, getY() + getHeight() - i, (int) Math.round(alpha * bottomCut) << 24);
+			}
+		}
 	}
 
 	@Override
@@ -249,7 +302,11 @@ abstract class CardGrid extends AbstractWidget {
 			int x = cellX(cell);
 			int y = cellY(cell);
 			if (event.x() >= x && event.x() < x + cardW && event.y() >= y && event.y() < y + cardH) {
-				return cardClicked(cell, left, event.hasControlDown() || event.hasShiftDown(), doubleClick);
+				boolean modifier = event.hasControlDown() || event.hasShiftDown();
+				if (left && !modifier && iconsClickable() && markClicked(cell, event.x() - x, event.y() - y)) {
+					return true; // an icon took the click: no selecting, no wearing, no opening
+				}
+				return cardClicked(cell, left, modifier, doubleClick);
 			}
 		}
 		if (right) {
@@ -321,14 +378,14 @@ abstract class CardGrid extends AbstractWidget {
 	 * The three things a card can be, each drawn its own way so none is mistaken for another:
 	 * <ul>
 	 * <li>selected: the card the preview on the left shows and the buttons act on: accent frame and tint;</li>
-	 * <li>marked: picked for doing something with several at once (Ctrl + click): a white frame, a light fill and a ticked
-	 * box in the corner;</li>
+	 * <li>marked: picked for doing something with several at once (Ctrl + click): a tint of the accent with a faint accent
+	 * edge, and the tick of {@link #drawMarks} in the corner (the same tick as in multi-choice pop-up lists);</li>
 	 * <li>worn: what is on right now: a thick accent bar along the bottom (and the name in the accent colour, set by the
 	 * caller).</li>
 	 * </ul>
 	 * Under the mouse a card only gets lighter (drawn by the grid itself) and its figure turns to face you.
 	 */
-	final void drawStates(GuiGraphicsExtractor g, int x, int y, int w, int h, boolean selected, boolean marked, boolean worn,
+	static void drawStates(GuiGraphicsExtractor g, int x, int y, int w, int h, boolean selected, boolean marked, boolean worn,
 			boolean anyMarks, boolean hover) {
 		int accent = Ui.accent();
 		int rgb = accent & 0x00FFFFFF;
@@ -341,16 +398,101 @@ abstract class CardGrid extends AbstractWidget {
 			g.fill(x, y, x + w, y + h, Ui.selected());
 			g.outline(x, y, w, h, accent);
 		}
-		if (marked || anyMarks || hover) {
-			// The tick box: empty on every card while something is marked (and under the mouse), ticked on the marked ones.
-			g.fill(x + 4, y + 4, x + 15, y + 15, marked ? 0xFF000000 | rgb : 0x90000000);
-			g.outline(x + 4, y + 4, 11, 11, marked ? 0xFFFFFFFF : 0xA0FFFFFF);
-			if (marked) {
-				g.text(font, "✔", x + 6, y + 5, 0xFFFFFFFF, false);
-			}
-		}
 		if (worn) {
 			g.fill(x + 1, y + h - 4, x + w - 1, y + h - 1, accent);
+		}
+	}
+
+	/**
+	 * The plain card every card starts from, in every list of cards (the grids, the editor's capes, the quick switch):
+	 * the glass of a row, lighter with a brighter edge under the mouse. {@link #drawStates} goes on top of it.
+	 */
+	static void drawCardBase(GuiGraphicsExtractor g, int x, int y, int w, int h, boolean hover) {
+		g.fill(x, y, x + w, y + h, hover ? CARD_HOVER : CARD);
+		g.outline(x, y, w, h, hover ? 0x66FFFFFF : 0x18FFFFFF);
+	}
+
+	/** The colour of a card's name: the accent only for what is worn; white when selected, marked or under the mouse; dim otherwise. */
+	static int nameColor(boolean worn, boolean selected, boolean marked, boolean hover) {
+		return worn ? Ui.accent() : selected || marked || hover ? Ui.TEXT : Ui.MUTED;
+	}
+
+	/**
+	 * A plain left click on one of the icons of a card ({@code mark}); inX and inY are measured from the card's corner.
+	 * Return true when the click did something; false lets it through to the card.
+	 */
+	boolean markClicked(int cell, double inX, double inY) {
+		return false;
+	}
+
+	/** On very narrow cards the icons cover too much of the card to be buttons of their own. */
+	final boolean iconsClickable() {
+		return cardW >= 40;
+	}
+
+	/** The icons a card can carry, in the order they stand in a column down its left edge. */
+	enum Mark { SELECT, FAVORITE, WHEEL, FOLLOWS, DUPLICATE }
+
+	static final int MARK_X = 4;
+	static final int MARK_Y = 4;
+	/** Distance between the tops of two icons of the column. */
+	static final int MARK_STEP = 10;
+
+	/** Which icons a card shows, top to bottom: only those that apply, so that none leaves a gap. */
+	static java.util.List<Mark> marksShown(boolean select, boolean favorite, boolean wheel, boolean follows, boolean duplicate) {
+		java.util.List<Mark> out = new java.util.ArrayList<>(5);
+		if (select) {
+			out.add(Mark.SELECT);
+		}
+		if (favorite) {
+			out.add(Mark.FAVORITE);
+		}
+		if (wheel) {
+			out.add(Mark.WHEEL);
+		}
+		if (follows) {
+			out.add(Mark.FOLLOWS);
+		}
+		if (duplicate) {
+			out.add(Mark.DUPLICATE);
+		}
+		return out;
+	}
+
+	/** Which of the shown icons a point of a card (from its corner) is on, or null. A little more than the icon, to be easy to hit. */
+	static Mark markAt(java.util.List<Mark> shown, double x, double y) {
+		if (x < MARK_X - 2 || x >= MARK_X + 7 + 2) {
+			return null;
+		}
+		for (int i = 0; i < shown.size(); i++) {
+			int top = MARK_Y + i * MARK_STEP;
+			if (y >= top - 1 && y < top + MARK_STEP - 1) {
+				return shown.get(i);
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * The icons of a card, all in the interface colour: a tick when marked (and a faint one on every card while looks
+	 * are being marked, so that more can be clicked), a star for a favourite, a wheel for a look on the quick-switch wheel,
+	 * an eye for a look that follows a file,
+	 * two squares for a picture that is in the library twice.
+	 */
+	static void drawMarks(GuiGraphicsExtractor g, int x, int y, boolean select, boolean marked, boolean favorite, boolean wheel, boolean follows, boolean duplicate) {
+		int accent = Ui.accent() | 0xFF000000;
+		int row = 0;
+		for (Mark mark : marksShown(select, favorite, wheel, follows, duplicate)) {
+			int ix = x + MARK_X;
+			int iy = y + MARK_Y + row++ * MARK_STEP;
+			switch (mark) {
+				// Quiet marks in the interface colour; the duplicate keeps its own yellow so it stands out.
+				case SELECT -> Icon.CHECK.draw(g, ix, iy, marked ? accent : Ui.alpha(accent, 0x50));
+				case FAVORITE -> Icon.STAR.draw(g, ix, iy, accent);
+				case WHEEL -> Icon.WHEEL.draw(g, ix, iy, accent); // on the quick-switch wheel
+				case FOLLOWS -> Icon.EYE.draw(g, ix, iy, Ui.alpha(accent, 0xC0));
+				case DUPLICATE -> Icon.DUPLICATE.draw(g, ix, iy, 0xFFFFFFFF);
+			}
 		}
 	}
 
@@ -468,21 +610,14 @@ abstract class CardGrid extends AbstractWidget {
 	}
 
 	final String fit(String s, int maxWidth) {
-		if (font.width(s) <= maxWidth) {
-			return s;
-		}
-		String cut = s;
-		while (cut.length() > 1 && font.width(cut + "...") > maxWidth) {
-			cut = cut.substring(0, cut.length() - 1);
-		}
-		return cut + "...";
+		return Ui.ellipsize(font, s, maxWidth);
 	}
 
 	/** Draws text word-wrapped and centered, at most {@code maxLines}; returns the y below the last line. */
 	final int wrapped(GuiGraphicsExtractor g, Component text, int cx, int y, int width, int color, int maxLines) {
 		List<net.minecraft.util.FormattedCharSequence> lines = font.split(text, width);
 		for (int i = 0; i < Math.min(maxLines, lines.size()); i++) {
-			g.centeredText(font, lines.get(i), cx, y, color);
+			Ui.centeredText(g, font, lines.get(i), cx, y, color);
 			y += 10;
 		}
 		return y;
@@ -490,7 +625,7 @@ abstract class CardGrid extends AbstractWidget {
 
 	final void drawAddCard(GuiGraphicsExtractor g, int x, int y, int w, int h, Component label, Component hint) {
 		g.outline(x, y, w, h, 0xFF3A3A44);
-		g.centeredText(font, "+", x + w / 2, y + h / 2 - 28, ACCENT);
+		Ui.centeredText(g, font, "+", x + w / 2, y + h / 2 - 28, ACCENT);
 		int below = wrapped(g, label, x + w / 2, y + h / 2 - 10, w - 10, ACCENT, 2);
 		wrapped(g, hint, x + w / 2, below + 2, w - 10, MUTED, 3);
 	}

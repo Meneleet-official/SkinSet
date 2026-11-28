@@ -6,7 +6,9 @@ import com.google.gson.JsonParser;
 import dev.skinset.core.SkinException;
 import dev.skinset.core.SkinImages;
 import dev.skinset.core.SkinSources;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.ChatFormatting;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -30,7 +32,9 @@ import java.util.Locale;
  * </pre>
  * ("model" is "wide" or "slim" and may be left out, then it is worked out from the picture; the texture must be a 64x64
  * skin under {@code textures/} so the game loads it). Nothing is downloaded. Search and Classic/Slim filter apply to
- * every section. Dropping PNG files on the window adds your own skins, as on the Import tab.
+ * every section. Dropping PNG files on the window adds your own skins, as on the Import tab. On the skin library a click
+ * marks a skin, Shift/Ctrl-click marks a range, a double click adds at once and "Add (N)" adds all the marked ones; from
+ * the look editor a click picks one skin immediately.
  */
 final class CatalogScreen extends Screen {
 	private static final String[] NAMES = { "steve", "alex", "ari", "efe", "kai", "makena", "noor", "sunny", "zuri" };
@@ -52,9 +56,17 @@ final class CatalogScreen extends Screen {
 	private int filter; // 0 all, 1 classic, 2 slim
 	private String query = "";
 	private EditBox search;
-	private Button filterButton;
 	private Grid grid;
 	private Component status = Component.empty();
+	/** Skins marked for adding together (multi mode only). Kept across sections, search and resizes. */
+	private final java.util.Set<Entry> marked = new java.util.LinkedHashSet<>();
+	private Button addButton;
+	private Button back;
+	private int lastClicked = -1;
+	/** Where the divider before the arm model stands, the top of that row, and whether its name fits. */
+	private int dividerX;
+	private int modelTop;
+	private boolean caption;
 
 	CatalogScreen(Screen parent, AddSkinScreen.Importer importer) {
 		super(Component.translatable("skinset.add.title"));
@@ -137,71 +149,67 @@ final class CatalogScreen extends Screen {
 		int x = Chrome.PAD;
 		int w = width - 2 * Chrome.PAD;
 		int top = Chrome.contentTop() + Chrome.PAD;
-		TabBar.addSkinTabs(this, parent, importer, TabBar.AddTab.CATALOG, this::addRenderableWidget);
-		Button back = Chrome.button("gui.back", b -> onClose(), this::addRenderableWidget);
-		Chrome.footer(this, font, List.of(), List.of(back));
+		int tabsEnd = TabBar.addSkinTabs(this, parent, importer, TabBar.AddTab.CATALOG, true, this::addRenderableWidget);
+		back = Chrome.button("gui.cancel", b -> onClose(), this::addRenderableWidget); // as on the Import tab of the same flow
+		addButton = Chrome.button("skinset.review.import", Ui.Style.PRIMARY, b -> addMarked(), this::addRenderableWidget);
+		// Sized for a big count, so the footer reserves enough width whatever the number grows to.
+		addButton.setMessage(Component.translatable("skinset.review.import", 999));
+		Chrome.footer(this, font, List.of(), multi() ? List.of(addButton, back) : List.of(back));
+		addButton.visible = false;
 
+		// Search in the top bar, right of the tabs, where every tab with a list has it.
 		String old = search == null ? "" : search.getValue();
-		search = addRenderableWidget(new Ui.FlatEditBox(font, x, top, Math.max(80, w - 100), 20, Component.translatable("skinset.search")));
-		search.setHint(Component.translatable("skinset.search").withStyle(ChatFormatting.DARK_GRAY));
-		search.setMaxLength(32);
+		search = addRenderableWidget(Chrome.searchBox(this, font, tabsEnd, Component.translatable("skinset.search"), 32));
 		search.setValue(old);
 		search.setResponder(s -> {
 			query = s.trim().toLowerCase(Locale.ROOT);
 			refilter();
 		});
-		filterButton = addRenderableWidget(Ui.builder(Component.empty(), b -> {
-			filter = (filter + 1) % 3;
-			refilter();
-			updateFilterText();
-		}).bounds(x + w - 96, top, 96, 20).build());
-		updateFilterText();
 
-		// Sections as tabs under the search (only when there is more than the built-in one).
-		int gridTop = top + 26;
-		if (sections.size() > 1) {
-			int rowY = gridTop;
-			int tabX = x;
-			for (int i = -1; i < sections.size(); i++) {
-				int index = i;
-				Component label = i < 0 ? Component.translatable("skinset.catalog.all") : Component.literal(sections.get(i).name());
-				Ui.FlatButton tab = Ui.button(label, Ui.Style.TAB, b -> {
-					section = index;
-					refilter();
-					rebuildWidgets();
-				});
-				tab.setSelected(i == section);
-				int tabW = Math.min(150, font.width(label) + 16);
-				if (tabX + tabW > x + w && tabX > x) { // more sections than fit in a row: the tabs wrap
-					tabX = x;
-					rowY += 22;
-				}
-				tab.setRectangle(tabW, 18, tabX, rowY);
-				addRenderableWidget(tab);
-				tabX += tabW + 2;
-			}
-			gridTop = rowY + 22;
+		// The sections at the left, as on every screen with a list (in more rows when there are many).
+		List<SectionBar.Item> items = new ArrayList<>();
+		for (int i = -1; i < sections.size(); i++) {
+			int index = i;
+			items.add(new SectionBar.Item(i < 0 ? Component.translatable("skinset.catalog.all") : Component.literal(sections.get(i).name()), i < 0 ? Icon.ALL : null, i == section, () -> {
+				section = index;
+				refilter();
+				rebuildWidgets();
+			}));
 		}
+		// The arm model at the right end of the same row, set apart by a divider and its name: a choice of three with one
+		// always lit ("All" = no filter), the same control as the arm model in the editor and the main hand.
+		Ui.Choice<Integer> models = new Ui.Choice<>(List.of(0, 1, 2),
+				k -> Component.translatable(k == 0 ? "skinset.filter.all" : k == 1 ? "skinset.model.wide" : "skinset.model.slim"),
+				() -> filter, k -> {
+					filter = k;
+					refilter();
+				});
+		int modelsW = models.naturalWidth(font);
+		int modelsX = x + w - modelsW;
+		// The name ("Arm model") tells this "All" from the sections' one; on a narrow window it gives way to the sections.
+		int captionW = font.width(Component.translatable("skinset.editor.model")) + 6;
+		// When the sections do not fit beside the arm model and too little room is left there for them to wrap in (a narrow
+		// window), the arm model gets a row of its own under the sections.
+		boolean ownRow = SectionBar.naturalWidth(items) + 9 + modelsW > w && modelsX - 9 - x < 100;
+		caption = (ownRow ? 0 : SectionBar.naturalWidth(items) + 9) + captionW + modelsW <= w;
+		dividerX = modelsX - (caption ? captionW : 0) - 5;
+		// Sections first, so the row of sections starts exactly as on the other screens.
+		SectionBar.Row bar = SectionBar.add(this::addRenderableWidget, x, top, ownRow ? x + w : dividerX - 4, items);
+		modelTop = ownRow ? bar.bottom() + SectionBar.BELOW : top;
+		models.layout(modelsX, modelTop, modelsW, SectionBar.HEIGHT).addTo(this::addRenderableWidget);
+		int gridTop = (ownRow ? modelTop + SectionBar.HEIGHT : bar.bottom()) + SectionBar.BELOW;
 
 		grid = addRenderableWidget(new Grid(font));
 		grid.setX(x);
 		grid.setY(gridTop);
 		grid.setWidth(w);
-		grid.setHeight(Chrome.footerTop(this) - Chrome.PAD - grid.getY());
+		grid.setHeight(Math.max(32 + 28, Chrome.footerTop(this) - Chrome.PAD - grid.getY())); // room for one whole card at least
 	}
 
 	@Override
 	public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
 		super.extractBackground(g, mouseX, mouseY, partialTick);
 		Chrome.drawFrame(g, this, 0);
-	}
-
-	private void updateFilterText() {
-		filterButton.setMessage(Component.translatable(switch (filter) {
-			case 1 -> "skinset.model.wide";
-			case 2 -> "skinset.model.slim";
-			default -> "skinset.filter.all";
-		}));
 	}
 
 	private void refilter() {
@@ -216,15 +224,27 @@ final class CatalogScreen extends Screen {
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+		addButton.visible = multi() && !marked.isEmpty();
+		addButton.setMessage(Component.translatable("skinset.review.import", marked.size()));
 		super.extractRenderState(g, mouseX, mouseY, partialTick);
-		if (shown.isEmpty()) {
-			g.centeredText(font, Component.translatable("skinset.no_match"), width / 2, grid.getY() + 30, Chrome.MUTED);
+		// The divider before the arm model, like the one before the library's path, and the choice's name.
+		g.fill(dividerX, modelTop + 3, dividerX + 1, modelTop + SectionBar.HEIGHT - 3, Ui.BORDER);
+		if (caption) {
+			g.text(font, Component.translatable("skinset.editor.model"), dividerX + 5, modelTop + (SectionBar.HEIGHT - 8) / 2, Ui.DIM, false);
 		}
-		// The hint (how to add your own skins) or an error on the left of the footer, where it does not cover any card.
+		if (shown.isEmpty()) {
+			// In the middle of the list, as on the library.
+			Ui.centered(g, font, Component.translatable("skinset.no_match"), grid.getX() + grid.getWidth() / 2, grid.getY() + grid.getHeight() / 2 - 10,
+					grid.getWidth(), Ui.MUTED);
+		}
+		// The hint (how to add your own skins) or an error on the left of the footer, where it does not cover any card or button.
 		boolean error = !status.getString().isEmpty();
 		Component text = error ? status : Component.translatable("skinset.catalog.drop");
-		g.text(font, font.substrByWidth(text, width - 3 * Chrome.PAD - 80).getString(), Chrome.PAD,
-				Chrome.footerTop(this) + (Chrome.FOOTER - 8) / 2, error ? Chrome.WHITE : Chrome.MUTED, false);
+		int leftmost = back.getX();
+		if (addButton.visible) {
+			leftmost = Math.min(leftmost, addButton.getX());
+		}
+		Chrome.hint(g, font, this, text, Chrome.PAD, leftmost - Chrome.PAD, error ? Ui.MUTED : Ui.DIM);
 	}
 
 	/** Files dropped on the catalog go to the import, as on its own tab. */
@@ -240,19 +260,69 @@ final class CatalogScreen extends Screen {
 		minecraft.setScreenAndShow(parent);
 	}
 
+	/** Several skins can be marked and added at once only on the skin library; the look editor picks one at a click. */
+	private boolean multi() {
+		return parent instanceof SkinSetScreen;
+	}
+
+	private SkinSources.Fetched fetched(Entry e) throws Exception {
+		byte[] png;
+		try (java.io.InputStream in = minecraft.getResourceManager().getResourceOrThrow(e.tex()).open()) {
+			png = in.readAllBytes();
+		}
+		return new SkinSources.Fetched(e.label(), e.slim() ? "slim" : "wide", png);
+	}
+
+	private void fail(Exception ex) {
+		status = ex instanceof SkinException se
+				? Component.translatable(se.key()).withStyle(ChatFormatting.RED)
+				: Component.translatable("skinset.error.io").withStyle(ChatFormatting.RED);
+	}
+
 	private void pick(Entry e) {
 		try {
-			byte[] png;
-			try (java.io.InputStream in = minecraft.getResourceManager().getResourceOrThrow(e.tex()).open()) {
-				png = in.readAllBytes();
-			}
-			importer.accept(new SkinSources.Fetched(e.label(), e.slim() ? "slim" : "wide", png));
+			importer.accept(fetched(e));
 			minecraft.setScreenAndShow(parent);
-		} catch (SkinException ex) {
-			status = Component.translatable(ex.key()).withStyle(ChatFormatting.RED);
 		} catch (Exception ex) {
-			status = Component.translatable("skinset.error.io").withStyle(ChatFormatting.RED);
+			fail(ex);
 		}
+	}
+
+	/** Adds every marked skin, in catalog order; one that fails is skipped. Back to the library when at least one went in. */
+	private void addMarked() {
+		int added = 0;
+		Exception failure = null;
+		for (Entry e : all) {
+			if (!marked.contains(e)) {
+				continue;
+			}
+			try {
+				importer.accept(fetched(e));
+				added++;
+			} catch (Exception ex) {
+				failure = ex;
+			}
+		}
+		if (added > 0) {
+			minecraft.setScreenAndShow(parent);
+		} else if (failure != null) {
+			fail(failure);
+		}
+	}
+
+	@Override
+	public boolean keyPressed(KeyEvent event) {
+		if (event.key() == InputConstants.KEY_ESCAPE && search != null && search.isFocused() && !search.getValue().isEmpty()) {
+			search.setValue(""); // Esc empties the search first, as on the library
+			setFocused(null);
+			return true;
+		}
+		if (event.key() == InputConstants.KEY_ESCAPE && !marked.isEmpty() && !(search != null && search.isFocused())) {
+			marked.clear();
+			lastClicked = -1;
+			return true;
+		}
+		return super.keyPressed(event);
 	}
 
 	private final class Grid extends CardGrid {
@@ -269,18 +339,55 @@ final class CatalogScreen extends Screen {
 
 		@Override
 		void clicked(int index) {
-			pick(shown.get(index));
+			Entry e = shown.get(index);
+			if (multi()) {
+				if (!marked.remove(e)) {
+					marked.add(e);
+				}
+				lastClicked = index;
+			} else {
+				pick(e);
+			}
+		}
+
+		@Override
+		boolean cardClicked(int cell, boolean left, boolean modifier, boolean doubleClick) {
+			if (!left) {
+				return super.cardClicked(cell, left, modifier, doubleClick);
+			}
+			if (!multi()) {
+				pick(shown.get(cell));
+				return true;
+			}
+			if (doubleClick) {
+				marked.add(shown.get(cell));
+				addMarked();
+			} else if (modifier && lastClicked >= 0 && lastClicked < shown.size()) {
+				int from = Math.min(lastClicked, cell);
+				int to = Math.max(lastClicked, cell);
+				for (int i = from; i <= to; i++) {
+					marked.add(shown.get(i));
+				}
+				lastClicked = cell;
+			} else {
+				clicked(cell);
+			}
+			return true;
 		}
 
 		@Override
 		void drawCard(GuiGraphicsExtractor g, int index, int x, int y, int w, int h, boolean hover) {
 			Entry e = shown.get(index);
+			boolean isMarked = multi() && marked.contains(e);
+			if (multi()) {
+				drawStates(g, x, y, w, h, false, isMarked, false, !marked.isEmpty(), hover);
+				drawMarks(g, x, y, true, isMarked, false, false, false, false);
+			}
 			int boxTop = y + 4;
 			int boxBottom = y + h - 24;
 			figure.draw(g, e.tex(), e.slim(), x, w, boxTop, boxBottom, hover);
-			g.centeredText(font, fit(e.label(), w - 6), x + w / 2, y + h - 21, hover ? ACCENT : MUTED);
-			g.centeredText(font, fit(Component.translatable(e.slim() ? "skinset.model.slim" : "skinset.model.wide").getString(), w - 6),
-					x + w / 2, y + h - 11, 0xFF707070);
+			Ui.centered(g, font, Component.literal(e.label()), x + w / 2, y + h - 21, w - 6, nameColor(false, false, isMarked, hover));
+			Ui.centered(g, font, Component.translatable(e.slim() ? "skinset.model.slim" : "skinset.model.wide"), x + w / 2, y + h - 11, w - 6, Ui.DIM);
 		}
 	}
 }

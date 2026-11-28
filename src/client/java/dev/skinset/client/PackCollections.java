@@ -35,14 +35,29 @@ public final class PackCollections {
 	private static final Pattern CAPE = Pattern.compile("textures/entity/cape/([a-z0-9_\\-]+)\\.png");
 
 	private static String scanned;
+	private static boolean stale = true;
+	private static long checkedAt;
+	/** Packs change only through a resource reload, which takes seconds: looking at them more than twice a second is pointless. */
+	private static final long CHECK_EVERY_MS = 500;
 	private static List<Skin> skins = List.of();
 	private static List<Cape> capes = List.of();
 
 	private PackCollections() {
 	}
 
-	/** Looks through the active packs again only after a resource reload. */
+	/** Called when resources were reloaded (the next lookup scans the packs again). */
+	public static void invalidate() {
+		stale = true;
+	}
+
+	/** Looks through the active packs again only after a resource reload: the pack list is compared at most twice a second. */
 	private static void scan() {
+		long now = System.currentTimeMillis();
+		if (!stale && now - checkedAt < CHECK_EVERY_MS) {
+			return;
+		}
+		checkedAt = now;
+		stale = false;
 		ResourceManager manager = Minecraft.getInstance().getResourceManager();
 		// The game keeps one resource manager and swaps the packs inside it on a reload, so the active packs are the key.
 		String packs = manager.listPacks().map(net.minecraft.server.packs.PackResources::packId).collect(java.util.stream.Collectors.joining("|"));
@@ -50,6 +65,7 @@ public final class PackCollections {
 			return;
 		}
 		scanned = packs;
+		CapeTextures.clearFailures();
 		List<Skin> s = new ArrayList<>();
 		for (Identifier file : manager.listResources("textures/entity/player", id -> id.getPath().endsWith(".png")).keySet()) {
 			Matcher m = SKIN.matcher(file.getPath());
@@ -113,7 +129,7 @@ public final class PackCollections {
 		}
 		String key = "pack/" + cape.collection + "/" + cape.id;
 		CapeTextures.Tex cached = CapeTextures.get(key);
-		if (cached != null) {
+		if (cached != null || CapeTextures.failed(key)) {
 			return cached;
 		}
 		try (var in = Minecraft.getInstance().getResourceManager().getResourceOrThrow(cape.tex).open()) {
@@ -128,6 +144,7 @@ public final class PackCollections {
 			}
 			return CapeTextures.register(key, CapeImages.padToCapeCanvas(png));
 		} catch (Exception e) {
+			CapeTextures.markFailed(key); // not decoded again every frame, until the packs change
 			return null;
 		}
 	}

@@ -31,7 +31,7 @@ public abstract class PlayerInfoMixin {
 			GameProfile profile = getProfile();
 			Minecraft mc = Minecraft.getInstance();
 			// An offline-mode server gives a signed-in player another id than the session's.
-			boolean self = (mc.getUser() != null && mc.getUser().getProfileId().equals(profile.id()))
+			boolean self = (mc.getUser() != null && mc.getUser().getProfileId() != null && mc.getUser().getProfileId().equals(profile.id()))
 					|| (mc.player != null && mc.player.getUUID().equals(profile.id()));
 
 			if (self) {

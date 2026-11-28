@@ -28,6 +28,10 @@ public final class AccountSkin {
 	public record Result(SkinPreset preset, boolean added) {
 	}
 
+	/** What the background part found: the account's skin, and the look of the library with the same picture (its id), if any. */
+	private record Found(SkinSources.Fetched fetched, String matchId) {
+	}
+
 	private AccountSkin() {
 	}
 
@@ -49,27 +53,24 @@ public final class AccountSkin {
 		String uuid = user.getProfileId().toString();
 		dev.skinset.core.Net.supply(() -> {
 			try {
-				return SkinSources.fetch(uuid);
+				SkinSources.Fetched fetched = SkinSources.fetch(uuid);
+				// Hashing the pictures of the whole library is slow: done here, off the render thread, from its snapshot.
+				String matchId = PresetStore.get().idWithHash(PresetStore.hash(SkinImages.normalize(fetched.png()).png()));
+				return new Found(fetched, matchId);
 			} catch (SkinException e) {
 				throw new CompletionException(e);
 			}
-		}).whenComplete((fetched, error) -> mc.execute(() -> {
+		}).whenComplete((found, error) -> mc.execute(() -> {
 			running = false;
 			checkedAccount = account;
 			checkedAt = System.currentTimeMillis();
-			if (error != null || fetched == null || !account.equals(PresetStore.currentAccount())) {
+			if (error != null || found == null || !account.equals(PresetStore.currentAccount())) {
 				return; // offline, rate limited, or another account was picked meanwhile
 			}
 			try {
 				PresetStore store = PresetStore.get();
-				String hash = PresetStore.hash(SkinImages.normalize(fetched.png()).png());
-				SkinPreset match = null;
-				for (SkinPreset p : store.all()) {
-					if (hash.equals(store.hashOf(p))) {
-						match = p;
-						break;
-					}
-				}
+				SkinSources.Fetched fetched = found.fetched();
+				SkinPreset match = found.matchId() == null ? null : store.byId(found.matchId());
 				boolean added = match == null;
 				if (added) {
 					match = store.add(Component.translatable("skinset.account_skin", fetched.name()).getString(), fetched.model(), fetched.png());

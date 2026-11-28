@@ -4,4 +4,17 @@ version: '${version}'
 api-version: '26.3'
 description: Players with the SkinSet mod see each other's skins at once; a new skin shows to everyone after it is applied.
 authors: [meneleet, macronux]
+softdepend: [SkinsRestorer]
 website: https://github.com/Meneleet-official/SkinSet
+permissions:
+  skinset.share:
+    description: Lets the player share their look with others through SkinSet.
+    default: true
+  skinset.admin:
+    description: Lets the player hide and show other players' looks (/skinset hide|show).
+    default: op
+commands:
+  skinset:
+    description: Hide or show a player's SkinSet look.
+    usage: /<command> hide|show <player>
+    permission: skinset.admin

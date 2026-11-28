@@ -1,4 +1,4 @@
-package dev.skinset.paper;
+package dev.skinset.refresh;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -6,10 +6,10 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 /** A player's profile as Mojang's session server returns it: the signed "textures" property, which holds the skin. */
-record SessionProfile(String value, String signature) {
+public record SessionProfile(String value, String signature) {
 
 	/** The textures property of the answer, or null when it has none or is not a profile at all. */
-	static SessionProfile parse(String json) {
+	public static SessionProfile parse(String json) {
 		try {
 			JsonElement root = JsonParser.parseString(json);
 			if (!root.isJsonObject()) {

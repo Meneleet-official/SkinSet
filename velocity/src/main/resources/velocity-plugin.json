@@ -1,0 +1,10 @@
+{
+  "id": "skinset",
+  "name": "SkinSet",
+  "version": "${version}",
+  "description": "Players with the SkinSet mod see each other's skins at once, on every server of the network.",
+  "url": "https://github.com/Meneleet-official/SkinSet",
+  "authors": ["meneleet", "macronux"],
+  "dependencies": [],
+  "main": "dev.skinset.velocity.SkinSetVelocity"
+}

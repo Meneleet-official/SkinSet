@@ -14,3 +14,5 @@ rootProject.name = 'skinset'
 
 // Paper plugin: the same server side for Paper servers (the protocol folder is shared with the mod).
 include 'paper'
+// Velocity plugin: the same relay for a whole proxy network (across all its servers).
+include 'velocity'

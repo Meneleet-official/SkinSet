@@ -33,6 +33,8 @@ final class PickList {
 	private int w;
 	private int visible;
 	private int scroll;
+	/** The entry the keys are on (the last one is "new"), or -1 while only the mouse has been used. */
+	private int sel = -1;
 	private Predicate<String> chosen = v -> false;
 	private Consumer<String> pick = v -> { };
 	private Consumer<String> rename = v -> { };
@@ -46,6 +48,7 @@ final class PickList {
 
 	void close() {
 		open = false;
+		sel = -1;
 	}
 
 	/** x, y, width, height of the open list, or null. */
@@ -66,11 +69,32 @@ final class PickList {
 		create = onCreate;
 		visible = Math.min(MAX_ROWS, list.size() + 1);
 		scroll = 0;
+		sel = -1;
 		w = bw;
 		x = Math.max(4, Math.min(bx, screen.width - w - 4));
 		int h = visible * ROW + 4;
 		y = by + bh + h > screen.height - 4 ? Math.max(4, by - h) : by + bh;
 		open = true;
+		Ui.say(Component.translatable("skinset.narration.menu", total()).append(". ").append(Component.translatable("skinset.narration.keys")));
+	}
+
+	private Component entryLabel(int i) {
+		return i == rows.size() ? createLabel : Component.literal(rows.get(i).label());
+	}
+
+	/** The narration of the entry the keys are on: its name and place in the list. */
+	Component narrate() {
+		return sel < 0 ? Component.empty() : Ui.itemNarration(entryLabel(sel), sel, total());
+	}
+
+	private void moveTo(int entry) {
+		sel = Math.floorMod(entry, total());
+		if (sel < scroll) {
+			scroll = sel;
+		} else if (sel >= scroll + visible) {
+			scroll = sel - visible + 1;
+		}
+		Ui.say(narrate());
 	}
 
 	private int total() {
@@ -97,8 +121,11 @@ final class PickList {
 		for (int n = 0; n < visible; n++) {
 			int i = scroll + n;
 			int top = y + 2 + n * ROW;
-			boolean on = i == hover;
+			boolean on = i == hover || i == sel;
 			Ui.popupRow(g, x + 2, top, w - 4, ROW, on, i < rows.size() && chosen.test(rows.get(i).value()));
+			if (i == sel) {
+				g.outline(x + 2, top, w - 4, ROW, 0xC0FFFFFF);
+			}
 			if (i == rows.size()) {
 				Ui.text(g, font, createLabel, x + 9, top + (ROW - 8) / 2, w - 14, on ? Ui.TEXT : Ui.accent());
 				continue;
@@ -106,14 +133,19 @@ final class PickList {
 			Row row = rows.get(i);
 			boolean isChosen = chosen.test(row.value());
 			int right = x + w - 4 - (row.editable() ? 2 * MARK : 0);
-			String label = (multi && isChosen ? "✔ " : "") + row.label();
-			Ui.text(g, font, Component.literal(label), x + 9, top + (ROW - 8) / 2, right - x - 12,
+			int shift = 0;
+			if (multi) {
+				int accent = Ui.accent() | 0xFF000000;
+				Icon.CHECK.draw(g, x + 6, top + (ROW - 7) / 2, isChosen ? accent : Ui.alpha(accent, 0x50));
+				shift = Icon.CHECK.w + 4;
+			}
+			Ui.text(g, font, Component.literal(row.label()), x + 9 + shift, top + (ROW - 8) / 2, right - x - 12 - shift,
 					isChosen ? Ui.accent() : on ? Ui.TEXT : Ui.MUTED);
 			if (row.editable()) {
-				boolean overRename = on && mouseX >= x + w - 2 * MARK - 2 && mouseX < x + w - MARK - 2;
-				boolean overDelete = on && mouseX >= x + w - MARK - 2;
-				g.centeredText(font, "✎", x + w - 2 * MARK + 4, top + (ROW - 8) / 2, overRename ? Ui.TEXT : Ui.DIM);
-				g.centeredText(font, "✕", x + w - MARK + 4, top + (ROW - 8) / 2, overDelete ? Ui.RED : Ui.DIM);
+				boolean overRename = on && i == hover && mouseX >= x + w - 2 * MARK - 2 && mouseX < x + w - MARK - 2;
+				boolean overDelete = on && i == hover && mouseX >= x + w - MARK - 2;
+				Ui.centeredText(g, font, "✎", x + w - 2 * MARK + 4, top + (ROW - 8) / 2, overRename ? Ui.TEXT : Ui.DIM);
+				Ui.centeredText(g, font, "✕", x + w - MARK + 4, top + (ROW - 8) / 2, overDelete ? Ui.RED : Ui.DIM);
 			}
 		}
 		if (total() > visible) {
@@ -137,16 +169,22 @@ final class PickList {
 		if (i < 0) {
 			return true;
 		}
+		choose(i, event.x());
+		return true;
+	}
+
+	/** Does what an entry says; {@code atX} is where the mark of a row was clicked (-1 from the keyboard: always a pick). */
+	private void choose(int i, double atX) {
 		if (i == rows.size()) {
 			close();
 			create.run();
-			return true;
+			return;
 		}
 		Row row = rows.get(i);
-		if (row.editable() && event.x() >= x + w - MARK - 2) {
+		if (row.editable() && atX >= x + w - MARK - 2) {
 			close();
 			delete.accept(row.value());
-		} else if (row.editable() && event.x() >= x + w - 2 * MARK - 2) {
+		} else if (row.editable() && atX >= x + w - 2 * MARK - 2) {
 			close();
 			rename.accept(row.value());
 		} else {
@@ -155,7 +193,6 @@ final class PickList {
 			}
 			pick.accept(row.value());
 		}
-		return true;
 	}
 
 	/** The wheel over the list scrolls it; anywhere else it closes the list. Returns true when it was used. */
@@ -171,11 +208,29 @@ final class PickList {
 		return true;
 	}
 
+	/** Up and Down (Tab and Shift+Tab too) move, Home and End jump, Enter or Space choose, Esc closes. */
 	boolean keyPressed(KeyEvent event) {
-		if (open && event.key() == InputConstants.KEY_ESCAPE) {
+		if (!open) {
+			return false;
+		}
+		int key = event.key();
+		if (key == InputConstants.KEY_ESCAPE) {
 			close();
 			return true;
 		}
-		return false;
+		if (event.isDown() || (event.isCycleFocus() && !event.hasShiftDown())) {
+			moveTo(sel + 1);
+		} else if (event.isUp() || event.isCycleFocus()) {
+			moveTo(sel < 0 ? -1 : sel - 1);
+		} else if (key == InputConstants.KEY_HOME) {
+			moveTo(0);
+		} else if (key == InputConstants.KEY_END) {
+			moveTo(-1);
+		} else if ((event.isSelection() || event.isConfirmation()) && sel >= 0) {
+			choose(sel, -1);
+		} else {
+			return false;
+		}
+		return true;
 	}
 }

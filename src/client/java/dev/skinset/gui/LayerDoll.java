@@ -19,7 +19,7 @@ import java.util.function.Predicate;
  * with its layer on is drawn whole in the accent colour; with it off, the same piece shows only its frame, dimmer.
  */
 final class LayerDoll extends AbstractWidget {
-	private static final int S = 3;
+	private static final int DEFAULT_SCALE = 3;
 	private static final Identifier HEAD = icon("head");
 	private static final Identifier HEAD_OFF = icon("head_off");
 	private static final Identifier BODY = icon("body");
@@ -50,9 +50,28 @@ final class LayerDoll extends AbstractWidget {
 	private final BooleanSupplier enabled;
 	private final Piece[] pieces;
 	private final int figureWidth;
+	/** GUI pixels per pixel of the figure. */
+	private final int S;
+	/** Drawn on a dark panel with an accent bar down its left edge, the figure in the middle of it. */
+	private final boolean framed;
 
 	LayerDoll(int width, boolean withCape, Predicate<PlayerModelPart> state, Consumer<PlayerModelPart> toggle, BooleanSupplier enabled) {
-		super(0, 0, width, 32 * S + 14, Component.empty());
+		this(width, withCape, DEFAULT_SCALE, state, toggle, enabled);
+	}
+
+	LayerDoll(int width, boolean withCape, int scale, Predicate<PlayerModelPart> state, Consumer<PlayerModelPart> toggle, BooleanSupplier enabled) {
+		this(width, 32 * scale + 14, false, withCape, scale, state, toggle, enabled);
+	}
+
+	/** The figure on a panel {@code width} by {@code height}, in the style of the rows beside it. */
+	LayerDoll(int width, int height, boolean withCape, int scale, Predicate<PlayerModelPart> state, Consumer<PlayerModelPart> toggle, BooleanSupplier enabled) {
+		this(width, height, true, withCape, scale, state, toggle, enabled);
+	}
+
+	private LayerDoll(int width, int height, boolean framed, boolean withCape, int scale, Predicate<PlayerModelPart> state, Consumer<PlayerModelPart> toggle, BooleanSupplier enabled) {
+		super(0, 0, width, height, Component.empty());
+		this.framed = framed;
+		this.S = scale;
 		this.state = state;
 		this.toggle = toggle;
 		this.enabled = enabled;
@@ -64,6 +83,11 @@ final class LayerDoll extends AbstractWidget {
 		return Identifier.fromNamespaceAndPath("skinset", "textures/gui/layers/" + name + ".png");
 	}
 
+	/** The top of the figure: in the middle of the height there is (the name of the piece under the mouse has the last 14 pixels). */
+	private int top() {
+		return getY() + Math.max(0, (getHeight() - (32 * S + 14)) / 2);
+	}
+
 	private int originX() {
 		return getX() + (getWidth() - figureWidth * S) / 2;
 	}
@@ -71,7 +95,7 @@ final class LayerDoll extends AbstractWidget {
 	private Piece pieceAt(double mx, double my) {
 		for (Piece p : pieces) {
 			int x = originX() + p.x * S;
-			int y = getY() + p.y * S;
+			int y = top() + p.y * S;
 			if (mx >= x && mx < x + p.w * S && my >= y && my < y + p.h * S) {
 				return p;
 			}
@@ -81,13 +105,17 @@ final class LayerDoll extends AbstractWidget {
 
 	@Override
 	protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+		if (framed) {
+			g.fill(getX(), getY(), getRight(), getBottom(), 0x58000000);
+			g.fill(getX(), getY(), getX() + 2, getBottom(), Ui.accent() | 0xFF000000);
+		}
 		boolean live = enabled.getAsBoolean();
 		Piece hovered = live ? pieceAt(mouseX, mouseY) : null;
 		int accent = Ui.accent();
 		for (Piece p : pieces) {
 			boolean on = state.test(p.part);
 			int x = originX() + p.x * S;
-			int y = getY() + p.y * S;
+			int y = top() + p.y * S;
 			// Always white (a layer that is on is the whole piece, one that is off only its frame); the piece under the
 			// mouse takes the accent colour.
 			int tint = !live ? 0xFF606060 : p == hovered ? accent : 0xFFFFFFFF;
@@ -95,7 +123,7 @@ final class LayerDoll extends AbstractWidget {
 		}
 		Component label = hovered != null ? hovered.part.getName() : Component.empty();
 		if (hovered != null) {
-			g.centeredText(Minecraft.getInstance().font, label, getX() + getWidth() / 2, getY() + 32 * S + 4, accent);
+			Ui.centeredText(g, Minecraft.getInstance().font, label, getX() + getWidth() / 2, top() + 32 * S + 4, accent);
 		}
 	}
 

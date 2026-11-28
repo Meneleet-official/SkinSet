@@ -30,9 +30,10 @@ final class PromptScreen extends Screen {
 		int w = Math.min(240, width - 40);
 		int x = (width - w) / 2;
 		int y = height / 2 - 30;
+		String typed = box == null ? initial : box.getValue(); // a resize builds the box again: what was typed stays
 		box = addRenderableWidget(new Ui.FlatEditBox(font, x, y + 14, w, 18, prompt));
 		box.setMaxLength(32);
-		box.setValue(box.getValue().isEmpty() ? initial : box.getValue());
+		box.setValue(typed);
 		box.setResponder(s -> ok.active = !s.isBlank());
 		setInitialFocus(box);
 		int half = (w - 4) / 2;

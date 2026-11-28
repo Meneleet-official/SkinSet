@@ -27,8 +27,13 @@
 		"client": ["dev.skinset.client.SkinSetClient"]
 	},
 	"mixins": [
+		"skinset.mixins.json",
 		{
 			"config": "skinset.client.mixins.json",
+			"environment": "client"
+		},
+		{
+			"config": "skinset.client.refresh.mixins.json",
 			"environment": "client"
 		}
 	],

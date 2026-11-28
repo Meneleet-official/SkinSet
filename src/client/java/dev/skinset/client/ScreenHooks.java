@@ -18,17 +18,26 @@ import net.minecraft.network.chat.Component;
 public final class ScreenHooks {
 	private static final int KEY_K = com.mojang.blaze3d.platform.InputConstants.KEY_K; // 26.3 uses SDL key codes
 
-	/** One shortcut: the manager is one key press away in game. The loader registers it. */
+	/** The manager is one key press away in game. The loader registers both keys. */
 	public static final KeyMapping OPEN = new KeyMapping("key.skinset.open", KEY_K, KeyMapping.Category.MISC);
+	/** The quick switch: a strip of favourite and recent looks over the game. */
+	public static final KeyMapping QUICK = new KeyMapping("key.skinset.quick", com.mojang.blaze3d.platform.InputConstants.KEY_J, KeyMapping.Category.MISC);
 
 	private ScreenHooks() {
 	}
 
-	/** Every client tick: opens the manager when the key was pressed. */
+	/** Every client tick: opens the manager or the quick switch when its key was pressed. */
 	public static void tick(Minecraft client) {
+		SkinWatcher.tick(client); // looks that follow a file
 		while (OPEN.consumeClick()) {
 			if (client.gui.screen() == null && client.player != null) {
 				client.setScreenAndShow(new SkinSetScreen(null));
+			}
+		}
+		boolean repeats = dev.skinset.gui.QuickSwitchScreen.waitingForRelease(); // the key is still held from the last strip
+		while (QUICK.consumeClick()) {
+			if (!repeats && client.gui.screen() == null && client.player != null) {
+				client.setScreenAndShow(new dev.skinset.gui.QuickSwitchScreen());
 			}
 		}
 	}

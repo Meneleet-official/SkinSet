@@ -19,11 +19,13 @@ final class SmoothScroll {
 	private double last;
 	private long at;
 
-	/** Adds the layout's widgets to the screen and remembers the scroll area among them. */
+	/**
+	 * Adds the layout's widgets to the screen and remembers the scroll area among them. Attached again (the screen was
+	 * built anew: a resize, a dialog closed) the view stays where it was.
+	 */
 	void attach(ScrollableLayout layout, Consumer<AbstractWidget> add) {
+		double keep = area == null ? 0 : target;
 		area = null;
-		target = 0;
-		last = 0;
 		at = 0;
 		layout.visitWidgets(w -> {
 			if (w instanceof AbstractScrollArea a) {
@@ -31,6 +33,13 @@ final class SmoothScroll {
 			}
 			add.accept(w);
 		});
+		if (area != null) {
+			area.setScrollAmount(keep);
+			target = area.scrollAmount();
+		} else {
+			target = 0;
+		}
+		last = target;
 	}
 
 	/** The wheel turned over the screen; true when the area took it. */

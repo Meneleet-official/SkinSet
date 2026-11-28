@@ -1,4 +1,4 @@
-package dev.skinset.paper;
+package dev.skinset.refresh;
 
 import org.junit.jupiter.api.Test;
 

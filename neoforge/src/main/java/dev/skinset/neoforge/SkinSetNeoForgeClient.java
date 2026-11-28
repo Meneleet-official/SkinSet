@@ -42,7 +42,10 @@ public final class SkinSetNeoForgeClient {
 		// Looks other players share through a server with SkinSet (handled on the main thread, where textures are made).
 		modBus.addListener((RegisterClientPayloadHandlersEvent event) ->
 				event.register(LookPayload.TYPE, (payload, context) -> LookSharing.received(payload.frame())));
-		modBus.addListener((RegisterKeyMappingsEvent event) -> event.register(ScreenHooks.OPEN));
+		modBus.addListener((RegisterKeyMappingsEvent event) -> {
+			event.register(ScreenHooks.OPEN);
+			event.register(ScreenHooks.QUICK);
+		});
 
 		NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> {
 			Minecraft client = Minecraft.getInstance();

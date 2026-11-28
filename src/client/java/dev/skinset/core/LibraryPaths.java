@@ -8,8 +8,15 @@ import java.util.List;
 public final class LibraryPaths {
 	private static final int MAX_NAME = 32;
 	private static final int MAX_DEPTH = 6;
+	/** Look and cape ids are UUIDs: anything else in an index could point a picture's path outside its folder. */
+	private static final java.util.regex.Pattern ID = java.util.regex.Pattern.compile("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
 
 	private LibraryPaths() {
+	}
+
+	/** Is this a safe id for a picture file name (a lower-case UUID)? */
+	public static boolean validId(String id) {
+		return id != null && ID.matcher(id).matches();
 	}
 
 	/**

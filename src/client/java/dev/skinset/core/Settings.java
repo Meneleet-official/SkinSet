@@ -32,8 +32,6 @@ public final class Settings {
 	public boolean craftyHistory;
 	/** The player has answered the question about Crafty.gg. */
 	public boolean craftyAsked;
-	/** Personal Crafty.gg key (optional): raises the request limit for skin history. Sent only to api.crafty.gg. */
-	public String craftyKey = "";
 	/** Where the clickable player preview goes on the title screen and the pause menu: left, right or off. */
 	public String titlePreview = "right";
 	public String pausePreview = "right";
@@ -52,11 +50,23 @@ public final class Settings {
 	/** On a server with SkinSet: send the look worn here to it, and show the looks it passes on from other players. */
 	public boolean shareLooks = true;
 
+	/** The eight slots of the quick-switch wheel: look ids, null = a free slot. null as a whole = never edited (the wheel fills itself). */
+	public List<String> wheel;
+	/** The slot the next look goes to when the wheel is full (they are replaced in turn). */
+	public int wheelNext;
+
 	/** Show the outer layers as 3D boxes in the previews when the 3D Skin Layers mod is installed. */
 	public boolean layers3d = true;
-	/** Cards per row in the Looks and Capes tabs; 0 = as many as fit. */
+	/** Card size on the Looks and Capes tabs: 0 = Auto, 1 to 4 = small to huge. -1 only in settings written before this existed. */
+	public int cardSize = -1;
+	/** The two "cards per row" settings of earlier versions; read once to choose a card size, never written by the mod now. */
 	public int skinColumns;
 	public int capeColumns;
+
+	/** The card size in use, whatever the file said. */
+	public int cardSize() {
+		return Math.max(0, Math.min(CardSizes.MAX, cardSize));
+	}
 
 	public static synchronized Settings get() {
 		if (instance == null) {
@@ -74,6 +84,7 @@ public final class Settings {
 	}
 
 	private static Settings load() {
+		Secrets.migrateLegacy(FILE); // the Crafty.gg key an older version kept here moves to the shared folder
 		try {
 			if (Files.isRegularFile(FILE)) {
 				Settings s = GSON.fromJson(Files.readString(FILE, StandardCharsets.UTF_8), Settings.class);
@@ -90,6 +101,9 @@ public final class Settings {
 					if (s.activeCapeRef == null && s.activeOptifineCape != null) {
 						s.activeCapeRef = "optifine:" + s.activeOptifineCape; // settings written by an earlier version
 						s.activeOptifineCape = null;
+					}
+					if (s.cardSize < 0) {
+						s.cardSize = CardSizes.fromColumns(Math.max(s.skinColumns, s.capeColumns)); // earlier versions: cards per row
 					}
 					if (s.titlePreview == null) {
 						s.titlePreview = "right";

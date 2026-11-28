@@ -121,7 +121,11 @@ final class LookPreview extends AbstractWidget {
 		s.boundingBoxWidth = 0.6f;
 		// Smooth, ever-growing time since the preview opened: the idle sway and resource-pack animations depend on it.
 		s.ageInTicks = (System.currentTimeMillis() - created) / 50f;
-		s.capeLean = 6f; // a little lift, so the cape reads as a cape from any side
+		// The figure has no wind and no movement: the cape hangs at the model's own slight resting angle. (A "lift" here
+		// made it stick out from the back and, with some packs, fly up.)
+		s.capeLean = 0f;
+		s.capeLean2 = 0f;
+		s.capeFlap = 0f;
 		if (followMouse) {
 			// Like the inventory: the body turns a little towards the mouse, the head turns and tilts further.
 			float dx = (float) Math.atan((getX() + getWidth() / 2f - mouseX) / 40f);

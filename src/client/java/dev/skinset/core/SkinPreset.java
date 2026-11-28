@@ -23,6 +23,23 @@ public final class SkinPreset {
 	public List<String> tags;
 	/** Name of the folder this look is in; null = the top level. */
 	public String folder;
+	/** A favourite: shown with a star, first in the quick switch, and in the "favourites" view of the library. */
+	public boolean favorite;
+	/** A skin file this look follows: whenever it is saved, the look takes the new picture. null = it follows nothing. */
+	public String watchPath;
+	/** Counts, by look id, the pictures looks have had this session. It outlives a reload of the library (which makes new objects). */
+	private static final java.util.Map<String, Integer> REVISIONS = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** How many new pictures this look has had since the game started, so that every cache of its texture knows when to let go. */
+	public int revision() {
+		return id == null ? 0 : REVISIONS.getOrDefault(id, 0);
+	}
+
+	public void bumpRevision() {
+		REVISIONS.merge(id, 1, Integer::sum);
+	}
+	/** When the look was last put on (epoch milliseconds); 0 = never through SkinSet. */
+	public transient long lastWorn; // kept with the account (PresetStore's state), so wearing never rewrites a shared library
 	/** SHA-256 of the stored PNG, filled in when first needed (to spot duplicates). Not saved. */
 	public transient String hash;
 
@@ -65,16 +82,23 @@ public final class SkinPreset {
 		return out.isEmpty() ? null : new java.util.ArrayList<>(out);
 	}
 
-	/** Search: plain text matches the name or part of a tag; "#word" matches tags that start with the word. */
+	/** Search: plain text matches the name or part of a tag; "#word" matches tags that start with the word; several "#words" must all match. */
 	public boolean matches(String query) {
 		if (query.isEmpty()) {
 			return true;
 		}
 		if (query.startsWith("#")) {
-			String q = query.substring(1);
-			return tags != null && tags.stream().anyMatch(t -> t.startsWith(q));
+			for (String word : query.split("\s+")) {
+				if (word.startsWith("#") && word.length() > 1) {
+					String q = word.substring(1);
+					if (tags == null || tags.stream().noneMatch(t -> t.startsWith(q))) {
+						return false;
+					}
+				}
+			}
+			return tags != null;
 		}
-		return name.toLowerCase(java.util.Locale.ROOT).contains(query)
+		return name != null && name.toLowerCase(java.util.Locale.ROOT).contains(query)
 				|| tags != null && tags.stream().anyMatch(t -> t.contains(query));
 	}
 

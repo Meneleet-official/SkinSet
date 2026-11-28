@@ -37,10 +37,29 @@ public final class RemoteLooks {
 
 	/** Render thread. A frame the server sent. Bad frames are dropped: a server must not be able to crash the game. */
 	public static void receive(byte[] frame) {
+		receive(frame, true);
+	}
+
+	/**
+	 * As {@link #receive(byte[])}; with {@code looks} false other players' looks are dropped, while the server's answers
+	 * about this player's own skin (CAPS, REFRESH) are still handled.
+	 */
+	public static void receive(byte[] frame, boolean looks) {
 		try {
 			switch (Frames.fromServer(frame)) {
-				case Frames.Remote remote -> show(remote.who(), remote.look());
-				case Frames.Gone gone -> forget(gone.who());
+				case Frames.Remote remote -> {
+					if (looks) {
+						show(remote.who(), remote.look());
+					}
+				}
+				case Frames.Gone gone -> {
+					if (looks) {
+						forget(gone.who());
+					}
+				}
+				case Frames.Caps caps -> LookSharing.setServerCaps(caps);
+				case Frames.Refresh refresh -> SyncNotice.refreshed(refresh.outcome());
+				case Frames.Unknown unknown -> Log.LOG.debug("Ignored a server frame of type {} (a newer server)", unknown.type());
 				default -> {
 				}
 			}
@@ -56,6 +75,10 @@ public final class RemoteLooks {
 		if (mc.player != null && mc.player.getUUID().equals(who)) {
 			return; // your own look is yours; a server cannot change it
 		}
+		var user = mc.getUser();
+		if (user != null && who.equals(user.getProfileId())) {
+			return; // nor under the account's own id (an offline-mode server gives another one): our look never comes back from the server
+		}
 		String key = look.key();
 		Entry old = LOOKS.get(who);
 		if (old != null && old.key().equals(key)) {
@@ -64,31 +87,50 @@ public final class RemoteLooks {
 		if (old == null && LOOKS.size() >= MAX_PLAYERS) {
 			return;
 		}
-		Identifier skinId = Identifier.fromNamespaceAndPath("skinset", "remote_skin/" + who + "_" + System.nanoTime());
+		long stamp = System.nanoTime();
+		Identifier skinId = Identifier.fromNamespaceAndPath("skinset", "remote_skin/" + who + "_" + stamp);
+		// Both pictures are decoded before anything is registered: a bad one leaves the look shown now as it was.
+		NativeImage copy;
 		try (NativeImage image = NativeImage.read(new ByteArrayInputStream(look.skin()))) {
-			NativeImage copy = new NativeImage(image.getWidth(), image.getHeight(), false);
+			copy = new NativeImage(image.getWidth(), image.getHeight(), false);
 			copy.copyFrom(image);
-			mc.getTextureManager().register(skinId, new DynamicTexture(() -> skinId.toString(), copy));
 		}
+		if (look.cape() != null) {
+			try (NativeImage ignored = NativeImage.read(new ByteArrayInputStream(look.cape()))) {
+				// only checked here; CapeTextures reads it again when registering
+			} catch (Exception e) {
+				copy.close();
+				throw e;
+			}
+		}
+		mc.getTextureManager().register(skinId, new DynamicTexture(() -> skinId.toString(), copy));
 		CapeTextures.Tex cape = null;
 		if (look.cape() != null) {
-			String capeKey = "remote_cape/" + who;
-			CapeTextures.release(capeKey);
-			cape = CapeTextures.register(capeKey, look.cape());
-		} else {
-			CapeTextures.release("remote_cape/" + who);
+			try {
+				cape = CapeTextures.register("remote_cape/" + who + "_" + stamp, look.cape());
+			} catch (Exception e) {
+				mc.getTextureManager().release(skinId);
+				throw e;
+			}
 		}
 		LOOKS.put(who, new Entry(skinId, look.slim(), cape, look.hideCape(), key));
 		if (old != null) {
-			mc.getTextureManager().release(old.skin());
+			release(old);
+		}
+	}
+
+	/** The textures of a look that is no longer shown. */
+	private static void release(Entry e) {
+		Minecraft.getInstance().getTextureManager().release(e.skin());
+		if (e.cape() != null) {
+			CapeTextures.release(e.cape().id().getPath()); // a cape's texture path is its key
 		}
 	}
 
 	public static void forget(UUID who) {
 		Entry old = LOOKS.remove(who);
 		if (old != null) {
-			Minecraft.getInstance().getTextureManager().release(old.skin());
-			CapeTextures.release("remote_cape/" + who);
+			release(old);
 		}
 	}
 

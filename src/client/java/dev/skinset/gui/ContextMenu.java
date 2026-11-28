@@ -24,6 +24,8 @@ final class ContextMenu {
 	private int x;
 	private int y;
 	private int w;
+	/** The row the keys are on, or -1 while only the mouse has been used. */
+	private int sel = -1;
 
 	boolean isOpen() {
 		return !items.isEmpty();
@@ -31,6 +33,7 @@ final class ContextMenu {
 
 	void close() {
 		items = List.of();
+		sel = -1;
 	}
 
 	/** x, y, width, height of the open menu, or null. */
@@ -44,6 +47,7 @@ final class ContextMenu {
 			return;
 		}
 		items = list;
+		sel = -1;
 		int widest = 0;
 		for (Item item : list) {
 			widest = Math.max(widest, font.width(item.label()));
@@ -51,6 +55,22 @@ final class ContextMenu {
 		w = Math.min(screen.width - 8, widest + 20);
 		x = Math.max(4, Math.min(atX, screen.width - w - 4));
 		y = Math.max(4, Math.min(atY, screen.height - list.size() * ROW - 8));
+		Ui.say(Component.translatable("skinset.narration.menu", list.size()).append(". ").append(Component.translatable("skinset.narration.keys")));
+	}
+
+	/** The row the keys are on (-1 when none yet), for tests and screen readers. */
+	int selected() {
+		return sel;
+	}
+
+	/** The narration of the row the keys are on: its name and place in the list. */
+	Component narrate() {
+		return sel < 0 ? Component.empty() : Ui.itemNarration(items.get(sel).label(), sel, items.size());
+	}
+
+	private void moveTo(int row) {
+		sel = Math.floorMod(row, items.size());
+		Ui.say(narrate());
 	}
 
 	private int rowAt(double mx, double my) {
@@ -71,8 +91,11 @@ final class ContextMenu {
 		int hover = rowAt(mouseX, mouseY);
 		for (int i = 0; i < items.size(); i++) {
 			int top = y + 2 + i * ROW;
-			Ui.popupRow(g, x + 2, top, w - 4, ROW, i == hover, false);
-			Ui.text(g, font, items.get(i).label(), x + 9, top + (ROW - 8) / 2, w - 14, i == hover ? Ui.TEXT : Ui.MUTED);
+			Ui.popupRow(g, x + 2, top, w - 4, ROW, i == hover || i == sel, false);
+			if (i == sel) {
+				g.outline(x + 2, top, w - 4, ROW, 0xC0FFFFFF);
+			}
+			Ui.text(g, font, items.get(i).label(), x + 9, top + (ROW - 8) / 2, w - 14, i == hover || i == sel ? Ui.TEXT : Ui.MUTED);
 		}
 	}
 
@@ -90,11 +113,31 @@ final class ContextMenu {
 		return true;
 	}
 
+	/** Up and Down (Tab and Shift+Tab too) move, Home and End jump, Enter or Space choose, Esc closes. */
 	boolean keyPressed(KeyEvent event) {
-		if (isOpen() && event.key() == InputConstants.KEY_ESCAPE) {
+		if (!isOpen()) {
+			return false;
+		}
+		int key = event.key();
+		if (key == InputConstants.KEY_ESCAPE) {
 			close();
 			return true;
 		}
-		return false;
+		if (event.isDown() || (event.isCycleFocus() && !event.hasShiftDown())) {
+			moveTo(sel + 1);
+		} else if (event.isUp() || event.isCycleFocus()) {
+			moveTo(sel < 0 ? -1 : sel - 1);
+		} else if (key == InputConstants.KEY_HOME) {
+			moveTo(0);
+		} else if (key == InputConstants.KEY_END) {
+			moveTo(-1);
+		} else if ((event.isSelection() || event.isConfirmation()) && sel >= 0) {
+			Runnable action = items.get(sel).action();
+			close();
+			action.run();
+		} else {
+			return false;
+		}
+		return true;
 	}
 }

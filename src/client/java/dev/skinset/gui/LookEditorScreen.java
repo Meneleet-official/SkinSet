@@ -22,6 +22,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.entity.player.PlayerSkin;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -46,6 +47,9 @@ final class LookEditorScreen extends Screen {
 	private boolean manageLayers;
 	private byte[] newSkin;
 	private String newSkinModel;
+	/** The file this look follows (set here, kept on Save); null = none. */
+	private String watchPath;
+	private Button stopFollowing;
 
 	private EditBox name;
 	private EditBox tags;
@@ -55,6 +59,8 @@ final class LookEditorScreen extends Screen {
 	private Button slim;
 	private LookPreview preview;
 	private Component status = Component.empty();
+	private final Toast toasts = new Toast();
+	private Component statusShown = Component.empty();
 	private int leftWidth;
 
 	LookEditorScreen(Screen parent, PresetStore store, SkinPreset look, SkinTextures textures, boolean created) {
@@ -67,6 +73,7 @@ final class LookEditorScreen extends Screen {
 		this.model = look.model;
 		this.cape = look.cape;
 		this.manageLayers = look.layersOn != null;
+		this.watchPath = look.watchPath;
 		if (look.layersOn != null) {
 			layers.addAll(look.layersOn);
 		} else {
@@ -90,18 +97,27 @@ final class LookEditorScreen extends Screen {
 		save = Chrome.button("skinset.save", Ui.Style.PRIMARY, b -> save(), this::addRenderableWidget);
 		Button cancel = Chrome.button("gui.cancel", b -> onClose(), this::addRenderableWidget);
 		Button changeSkin = Chrome.button("skinset.editor.change_skin",
-				b -> minecraft.setScreenAndShow(new AddSkinScreen(this, this::skinChosen)), this::addRenderableWidget);
+				b -> minecraft.setScreenAndShow(new AddSkinScreen(this, f -> {
+						skinChosen(f);
+						watchPath = null; // a skin chosen by hand is no longer the file's
+					})), this::addRenderableWidget);
 		List<Button> left = new ArrayList<>(List.of(changeSkin));
 		if (parent instanceof SkinSetScreen library) {
 			left.add(Chrome.button("skinset.duplicate", b -> {
 				library.duplicate(look);
 				minecraft.setScreenAndShow(parent);
 			}, this::addRenderableWidget));
-			left.add(Chrome.button("skinset.delete", Ui.Style.DANGER, b -> library.confirmDelete(look, this), this::addRenderableWidget));
+			left.add(Chrome.button("skinset.delete", Ui.Style.DANGER, b -> {
+				dialogOpen = true; // on No the editor comes back with the newly chosen skin still on its mannequin
+				if (!library.confirmDelete(look, this)) {
+					dialogOpen = false; // nothing was opened (a job is still running)
+				}
+			}, this::addRenderableWidget));
 		}
 		Chrome.footer(this, font, left, List.of(save, cancel));
 
-		int previewHeight = Math.max(60, Math.min(190, bottom - top - 2 * Chrome.PAD - 26));
+		int previewHeight = Math.max(60, Math.min(Chrome.PREVIEW_MAX, bottom - top - 2 * Chrome.PAD - 26));
+		previewHeight = Math.min(previewHeight, (leftWidth - 2 * Chrome.PAD) * 4 / 3); // never wider than the stage
 		int previewWidth = previewHeight * 3 / 4;
 		preview = addRenderableWidget(new LookPreview(previewWidth, previewHeight, -35f, () -> new LookPreview.Look(previewSkin(), manageLayers ? LookPreview.layersOf(layers) : LookPreview.currentLayers(), false)).followHead());
 		preview.setX((leftWidth - previewWidth) / 2);
@@ -109,63 +125,119 @@ final class LookEditorScreen extends Screen {
 
 		int panelX = leftWidth + Chrome.PAD;
 		int panelW = width - panelX - Chrome.PAD;
-		int fullW = Math.min(320, panelW - 14);
+		int fullW = Math.min(520, panelW - 14); // grows with the window, then stands in the middle of the panel
 		int colW = (fullW - 4) / 2;
 		LinearLayout column = LinearLayout.vertical().spacing(4);
+		column.defaultCellSetting().alignHorizontallyCenter();
+		column.addChild(net.minecraft.client.gui.layouts.SpacerElement.width(panelW - 14));
 
-		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.name")));
+		// What the look is first (name, arm model, cape), then how it is filed and the file it follows beside its layers.
+		// Two aligned columns when there is room.
+		boolean wide = fullW >= 340;
+		int gap = 8;
+
+		// Name and arm model share a row. The right column (arm model, then the layers under it) is narrower; the left one (name, then tags, folder, file) takes the rest.
+		int modelW = wide ? Math.max(160, Math.min(200, fullW * 2 / 5)) : fullW;
+		int nameW = wide ? fullW - modelW - gap : fullW;
+		LinearLayout nameCol = LinearLayout.vertical().spacing(2);
+		nameCol.addChild(new Ui.Heading(nameW, Component.translatable("skinset.editor.name")));
 		String oldName = name == null ? look.name : name.getValue();
-		name = column.addChild(new Ui.FlatEditBox(font, fullW, 18, Component.translatable("skinset.edit.name")));
+		name = nameCol.addChild(new Ui.FlatEditBox(font, nameW, 18, Component.translatable("skinset.edit.name")));
 		name.setMaxLength(32);
 		name.setValue(oldName);
 		name.setResponder(s -> save.active = !s.isBlank());
-
-		// Model: two flat tabs, the chosen one is highlighted. What the look is comes first, how it is filed after.
-		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.model")));
-		LinearLayout models = column.addChild(LinearLayout.horizontal().spacing(4));
-		classic = models.addChild(Ui.button(Component.translatable("skinset.model.wide"), Ui.Style.TAB, b -> setModel("wide")));
-		classic.setWidth(colW);
-		slim = models.addChild(Ui.button(Component.translatable("skinset.model.slim"), Ui.Style.TAB, b -> setModel("slim")));
-		slim.setWidth(colW);
+		LinearLayout modelCol = LinearLayout.vertical().spacing(2);
+		modelCol.addChild(new Ui.Heading(modelW, Component.translatable("skinset.editor.model")));
+		Ui.Choice<String> modelChoice = new Ui.Choice<>(List.of("wide", "slim"),
+				m -> Component.translatable(m.equals("wide") ? "skinset.model.wide" : "skinset.model.slim"), () -> model, this::setModel);
+		modelCol.addChild(modelChoice.row(modelW, 18));
+		// The two buttons stay in fields: the game test finds them there.
+		classic = modelChoice.button("wide");
+		slim = modelChoice.button("slim");
+		if (wide) {
+			LinearLayout row = column.addChild(LinearLayout.horizontal().spacing(gap));
+			row.addChild(nameCol);
+			row.addChild(modelCol);
+		} else {
+			column.addChild(nameCol);
+			column.addChild(modelCol);
+		}
 
 		// Cape: pick it by sight.
 		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.cape")));
 		pickerCount = capeChoices().size();
 		column.addChild(new CapePicker(fullW, this::capeChoices, () -> cape, ref -> cape = ref));
 
-		// Outer layers: a master switch plus one row per layer, in the same rows as the settings screen.
-		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.layers")));
-		column.addChild(new Ui.OptionRow(fullW, Component.translatable("skinset.editor.layers_manage"),
+		// Below the cape the same two columns as above it, of the same height: how the look is filed (tags, folder) and the
+		// file it follows on the left, under the name; the outer layers (a switch and the figure on its own panel) on the
+		// right, under the arm model. One under the other when narrow.
+		int layersW = modelW;
+		int sideW = nameW;
+		// The left column: three headings, two fields, the file line and its buttons, with the spacing between them.
+		int sideH = 3 * 16 + 2 * 18 + 2 * 20 + 6 * 2;
+		int dollH = wide ? sideH - 16 - 20 - 2 * 2 : 32 * 2 + 14 + 8; // beside the left column the panel ends where it does
+		int dollScale = Math.max(2, Math.min(3, (dollH - 14 - 6) / 32));
+		LinearLayout layersCol = LinearLayout.vertical().spacing(2);
+		layersCol.addChild(new Ui.Heading(layersW, Component.translatable("skinset.editor.layers")));
+		layersCol.addChild(new Ui.OptionRow(layersW, Component.translatable("skinset.editor.layers_manage"),
 				() -> Component.translatable(manageLayers ? "options.on" : "options.off"), () -> manageLayers,
 				() -> {
 					manageLayers = !manageLayers;
 					refresh();
 				}, false));
-		layerDoll = column.addChild(new LayerDoll(fullW, false, part -> layers.contains(part.getSerializedName()), part -> {
+		layerDoll = layersCol.addChild(new LayerDoll(layersW, dollH, false, dollScale, part -> layers.contains(part.getSerializedName()), part -> {
 			String id = part.getSerializedName();
 			if (!layers.remove(id)) {
 				layers.add(id);
 			}
 		}, () -> manageLayers));
 
-		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.tags")));
+		// Tags and folder: a field each, with a small button beside it for the drop-down of what already exists.
+		LinearLayout sideCol = LinearLayout.vertical().spacing(2);
+		sideCol.addChild(new Ui.Heading(sideW, Component.translatable("skinset.editor.tags")));
 		String oldTags = tags == null ? look.tagsText() : tags.getValue();
-		tags = column.addChild(new Ui.FlatEditBox(font, fullW, 18, Component.translatable("skinset.editor.tags")));
+		LinearLayout tagRow = sideCol.addChild(LinearLayout.horizontal().spacing(2));
+		tags = tagRow.addChild(new Ui.FlatEditBox(font, sideW - 22, 18, Component.translatable("skinset.editor.tags")));
 		tags.setMaxLength(320);
 		tags.setHint(Component.translatable("skinset.editor.tags_hint").withStyle(ChatFormatting.DARK_GRAY));
 		tags.setValue(oldTags);
-		// A drop-down with the tags that already exist: tick them, rename them, delete them, or make a new one.
-		Ui.FlatButton pickTags = column.addChild(Ui.button(Component.translatable("skinset.editor.pick_tags"), Ui.Style.ACTION, b -> openTagList(b)));
-		pickTags.setWidth(fullW);
-
-		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.editor.folder")));
+		Ui.FlatButton pickTags = tagRow.addChild(Ui.button(Component.literal("..."), Ui.Style.ACTION, b -> openTagList(tags)));
+		pickTags.setRectangle(20, 18, 0, 0);
+		pickTags.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.translatable("skinset.editor.pick_tags")));
+		sideCol.addChild(new Ui.Heading(sideW, Component.translatable("skinset.editor.folder")));
 		String oldFolder = folder == null ? (look.folder == null ? "" : look.folder) : folder.getValue();
-		folder = column.addChild(new Ui.FlatEditBox(font, fullW, 18, Component.translatable("skinset.editor.folder")));
+		LinearLayout folderRow = sideCol.addChild(LinearLayout.horizontal().spacing(2));
+		folder = folderRow.addChild(new Ui.FlatEditBox(font, sideW - 22, 18, Component.translatable("skinset.editor.folder")));
 		folder.setMaxLength(120);
 		folder.setHint(Component.translatable("skinset.editor.folder_hint").withStyle(ChatFormatting.DARK_GRAY));
 		folder.setValue(oldFolder);
-		Ui.FlatButton pickFolder = column.addChild(Ui.button(Component.translatable("skinset.editor.pick_folder"), Ui.Style.ACTION, b -> openFolderList(b)));
-		pickFolder.setWidth(fullW);
+		Ui.FlatButton pickFolder = folderRow.addChild(Ui.button(Component.literal("..."), Ui.Style.ACTION, b -> openFolderList(folder)));
+		pickFolder.setRectangle(20, 18, 0, 0);
+		pickFolder.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.translatable("skinset.editor.pick_folder")));
+
+		// A file to follow: the look takes the picture again whenever the file is saved (an editor open next to the game).
+		// A line that says which file (or none), and the two buttons under it, each half of the column.
+		sideCol.addChild(new Ui.Heading(sideW, Component.translatable("skinset.editor.watch")));
+		sideCol.addChild(new FileLine(sideW));
+		LinearLayout watchRow = sideCol.addChild(LinearLayout.horizontal().spacing(4));
+		int chooseW = (sideW - 4) / 2;
+		Ui.FlatButton chooseFile = watchRow.addChild(Ui.button(Component.translatable("skinset.editor.watch.choose"), Ui.Style.ACTION, b -> followFile()));
+		chooseFile.setRectangle(chooseW, 20, 0, 0);
+		chooseFile.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.translatable("skinset.editor.watch.hint")));
+		stopFollowing = watchRow.addChild(Ui.button(Component.translatable("skinset.editor.watch.stop"), Ui.Style.ACTION, b -> {
+			watchPath = null;
+			refresh();
+		}));
+		stopFollowing.setRectangle(sideW - 4 - chooseW, 20, 0, 0);
+
+		if (wide) {
+			LinearLayout row = column.addChild(LinearLayout.horizontal().spacing(gap));
+			row.addChild(sideCol);
+			row.addChild(layersCol);
+		} else {
+			column.addChild(sideCol);
+			column.addChild(layersCol);
+		}
 
 		ScrollableLayout scroll = new ScrollableLayout(minecraft, column, bottom - top - 2 * Chrome.PAD);
 		scroll.setMinWidth(panelW);
@@ -177,6 +249,37 @@ final class LookEditorScreen extends Screen {
 	}
 
 	private LayerDoll layerDoll;
+
+	/**
+	 * The file the look follows, on one line in a quiet field: an eye and the file name (cut short, the whole path under
+	 * the mouse), or a dim "none". Always one line high, so the buttons under it never move.
+	 */
+	private final class FileLine extends net.minecraft.client.gui.components.AbstractWidget {
+		FileLine(int width) {
+			super(0, 0, width, 20, Component.translatable("skinset.editor.watch"));
+			active = false;
+		}
+
+		@Override
+		protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+			g.fill(getX(), getY(), getRight(), getBottom(), Ui.ROW);
+			boolean linked = watchPath != null;
+			Icon.EYE.draw(g, getX() + 6, getY() + (getHeight() - 7) / 2, linked ? Ui.accent() | 0xFF000000 : Ui.DIM);
+			Component text = linked ? Component.translatable("skinset.editor.watch.linked", fileNameOf(watchPath))
+					: Component.translatable("skinset.editor.watch.none");
+			int textX = getX() + 18;
+			int maxW = getRight() - 6 - textX;
+			Ui.text(g, font, text, textX, getY() + (getHeight() - 8) / 2, maxW, linked ? Ui.TEXT : Ui.DIM);
+			if (linked && mouseX >= getX() && mouseX < getRight() && mouseY >= getY() && mouseY < getBottom()) {
+				g.setTooltipForNextFrame(font, font.split(Component.literal(watchPath), 260), mouseX, mouseY);
+			}
+		}
+
+		@Override
+		protected void updateWidgetNarration(net.minecraft.client.gui.narration.NarrationElementOutput output) {
+		}
+	}
+
 	private final SmoothScroll smooth = new SmoothScroll();
 	/** Set while a small dialog is on top of the editor, so the picture of a newly chosen skin survives. */
 	private boolean dialogOpen;
@@ -215,7 +318,7 @@ final class LookEditorScreen extends Screen {
 	}
 
 	/** Drop-down under the tags field: every tag in the library plus the ones typed here that are not saved yet. */
-	private void openTagList(net.minecraft.client.gui.components.AbstractWidget button) {
+	private void openTagList(net.minecraft.client.gui.components.AbstractWidget button) { // anchored at the field
 		if (picker.isOpen()) {
 			picker.close();
 			return;
@@ -354,8 +457,56 @@ final class LookEditorScreen extends Screen {
 		if (classic == null) {
 			return;
 		}
-		((Ui.FlatButton) classic).setSelected(model.equals("wide"));
-		((Ui.FlatButton) slim).setSelected(model.equals("slim"));
+		if (stopFollowing != null) {
+			stopFollowing.active = watchPath != null;
+		}
+	}
+
+	private static String fileNameOf(String path) {
+		try {
+			Path name = Path.of(path).getFileName();
+			return name == null ? path : name.toString();
+		} catch (java.nio.file.InvalidPathException e) {
+			return path;
+		}
+	}
+
+	/** Asks for a PNG, takes it as this look's skin, and keeps following that file once the look is saved. */
+	private void followFile() {
+		try {
+			FilePicker.pickPngs(files -> {
+				if (files.isEmpty()) {
+					return;
+				}
+				Path file = files.get(0);
+				dev.skinset.core.Net.supply(() -> {
+					try {
+						return dev.skinset.core.SkinSources.fromFile(file);
+					} catch (SkinException e) {
+						throw new java.util.concurrent.CompletionException(e);
+					}
+				}).whenComplete((fetched, error) -> minecraft.execute(() -> {
+					if (minecraft.gui.screen() != this) {
+						return; // the editor was closed while the file was read: nothing to put the picture on
+					}
+					if (error != null) {
+						Throwable cause = error.getCause() != null ? error.getCause() : error;
+						status = Component.translatable(cause instanceof SkinException e ? e.key() : "skinset.error.io").withStyle(ChatFormatting.RED);
+						return;
+					}
+					try {
+						skinChosen(fetched);
+						watchPath = file.toAbsolutePath().toString();
+						status = Component.translatable("skinset.editor.watch.chosen");
+						refresh();
+					} catch (SkinException e) {
+						status = Component.translatable(e.key()).withStyle(ChatFormatting.RED);
+					}
+				}));
+			});
+		} catch (Throwable t) {
+			status = Component.translatable("skinset.error.io").withStyle(ChatFormatting.RED);
+		}
 	}
 	private void skinChosen(dev.skinset.core.SkinSources.Fetched f) throws SkinException {
 		dev.skinset.core.SkinImages.Normalized n = dev.skinset.core.SkinImages.normalize(f.png());
@@ -363,6 +514,13 @@ final class LookEditorScreen extends Screen {
 		newSkinModel = f.model() != null ? f.model() : n.slimGuess() ? "slim" : "wide";
 		model = newSkinModel;
 		releasePreviewTexture();
+		registerPreviewTexture();
+		status = Component.translatable("skinset.editor.skin_changed");
+	}
+
+	/** Puts the newly chosen skin on the GPU for the mannequin (again, after a screen on top took it away). */
+	private void registerPreviewTexture() {
+		previewFailed = false;
 		try (var image = com.mojang.blaze3d.platform.NativeImage.read(new java.io.ByteArrayInputStream(newSkin))) {
 			net.minecraft.resources.Identifier id = net.minecraft.resources.Identifier.fromNamespaceAndPath("skinset", "editor/" + System.nanoTime());
 			var copy = new com.mojang.blaze3d.platform.NativeImage(image.getWidth(), image.getHeight(), false);
@@ -371,13 +529,15 @@ final class LookEditorScreen extends Screen {
 			previewTexture = id;
 		} catch (Exception e) {
 			previewTexture = null;
+			previewFailed = true; // not tried again every frame
 		}
-		status = Component.translatable("skinset.editor.skin_changed");
 	}
+
+	private boolean previewFailed;
 
 	private net.minecraft.resources.Identifier previewTexture;
 
-	private void releasePreviewTexture() {
+	void releasePreviewTexture() {
 		if (previewTexture != null) {
 			minecraft.getTextureManager().release(previewTexture);
 			previewTexture = null;
@@ -414,6 +574,9 @@ final class LookEditorScreen extends Screen {
 
 	private PlayerSkin previewSkin() {
 		PlayerSkin base = null;
+		if (newSkin != null && previewTexture == null && !previewFailed) {
+			registerPreviewTexture(); // released while another screen was on top (Change skin, then Cancel)
+		}
 		if (newSkin != null && previewTexture != null) {
 			ClientAsset.Texture body = new ClientAsset.ResourceTexture(previewTexture, previewTexture);
 			base = PlayerSkin.insecure(body, null, null, net.minecraft.world.entity.player.PlayerModelType.WIDE);
@@ -448,19 +611,26 @@ final class LookEditorScreen extends Screen {
 		smooth.update();
 		super.extractRenderState(g, mouseX, mouseY, partialTick);
 		smooth.drawBar(g, width - Chrome.PAD - 2);
-		g.centeredText(font, title, width / 2, (Chrome.HEADER - 8) / 2, Chrome.WHITE);
+		Ui.centeredText(g, font, title, width / 2, (Chrome.HEADER - 8) / 2, Chrome.WHITE);
 		int y = preview.getY() + preview.getHeight() + 4;
-		g.centeredText(font, Component.translatable("skinset.rotate"), leftWidth / 2, y, Chrome.MUTED);
-		Component shown = OwnedCapes.state() == OwnedCapes.State.LOADING && status.getString().isEmpty()
-				? Component.translatable("skinset.add.loading") : status;
-		Ui.status(g, font, shown, leftWidth / 2, y + 11, leftWidth - 2 * Chrome.PAD, Ui.accent(), 2, mouseX, mouseY);
+		Ui.centeredText(g, font, Component.translatable("skinset.rotate"), leftWidth / 2, y, Chrome.MUTED);
+		if (status != statusShown) { // a new message: a failure is a red plate, anything else an accent one; the whole text is in its tooltip
+			statusShown = status;
+			if (!status.getString().isEmpty()) {
+				var color = status.getStyle().getColor();
+				boolean bad = color != null && color.getValue() == net.minecraft.network.chat.TextColor.fromLegacyFormat(ChatFormatting.RED).getValue();
+				toasts.show(bad ? Toast.Kind.ERROR : Toast.Kind.INFO, bad ? Icon.CROSS : Icon.MORE, status, status);
+			}
+		}
+		if (OwnedCapes.state() == OwnedCapes.State.LOADING) {
+			toasts.pin(Toast.Kind.INFO, Icon.RECENT, Component.translatable("skinset.add.loading"), null);
+		}
+		toasts.render(g, font, mouseX, mouseY, leftWidth / 2, y + 11, leftWidth - 2 * Chrome.PAD);
 	}
 
 	@Override
 	public void onClose() {
-		if (created && !saved) {
-			// A brand new look is kept even if the editor is cancelled: the skin was already imported.
-		}
+		// A brand new look is kept even if the editor is cancelled: the skin was already imported.
 		minecraft.setScreenAndShow(parent);
 	}
 
@@ -483,6 +653,7 @@ final class LookEditorScreen extends Screen {
 			look.model = model;
 			look.cape = cape;
 			look.layersOn = manageLayers ? new ArrayList<>(layers) : null;
+			look.watchPath = watchPath;
 			store.save();
 			SkinPreset shown = LocalAppearance.skin();
 			if (shown != null && shown.id.equals(look.id)) {

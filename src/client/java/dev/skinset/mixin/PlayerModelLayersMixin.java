@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(value = PlayerModel.class, priority = 2000)
 public abstract class PlayerModelLayersMixin {
-	@Inject(method = "setupAnim(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;)V", at = @At("TAIL"))
+	@Inject(method = "setupAnim(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;)V", at = @At("TAIL"), require = 0) // the 3D layers of our own previews are not worth a crash if the method moves
 	private void skinset$layers3d(AvatarRenderState state, CallbackInfo ci) {
 		SkinLayers3D.afterPose((PlayerModel) (Object) this, state);
 	}
