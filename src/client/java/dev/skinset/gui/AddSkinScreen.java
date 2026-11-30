@@ -124,8 +124,9 @@ final class AddSkinScreen extends Screen {
 		y += hint.size() * 9 + 6;
 
 		String old = input == null ? "" : input.getValue();
-		input = scrolled(new Ui.FlatEditBox(font, fieldW - importW - 4, 20, Component.translatable("skinset.add.title")));
+		input = new Ui.FlatEditBox(font, fieldW - importW - 4, 20, Component.translatable("skinset.add.title"));
 		input.setPosition(left, y);
+		scrolled(input); // after setPosition: scrolled() remembers where the widget stands
 		input.setMaxLength(512);
 		input.setValue(old);
 		importButton = Ui.button(Component.translatable("skinset.import"), Ui.Style.PRIMARY, b -> submit());

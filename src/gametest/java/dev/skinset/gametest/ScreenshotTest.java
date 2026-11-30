@@ -2647,7 +2647,8 @@ public class ScreenshotTest implements FabricClientGameTest {
 						var screen = mc.gui.screen();
 						expect("AddSkinScreen".equals(screen.getClass().getSimpleName()), "the import screen is open: " + screen.getClass().getSimpleName());
 						java.util.List<net.minecraft.client.gui.components.AbstractWidget> widgets = new java.util.ArrayList<>();
-						collectWidgets(net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(screen), widgets);
+						// children(), not Screens.getWidgets: what scrolls is drawn by the screen itself and is not a renderable.
+						collectWidgets(screen.children(), widgets);
 						int guiW = mc.getWindow().getGuiScaledWidth();
 						int guiH = mc.getWindow().getGuiScaledHeight();
 						for (var wd : widgets) {
@@ -2664,6 +2665,10 @@ public class ScreenshotTest implements FabricClientGameTest {
 						}
 						var input = (net.minecraft.client.gui.components.AbstractWidget) field(screen, "input");
 						expect(input != null, "the smart field is on the screen");
+						var submit = (net.minecraft.client.gui.components.AbstractWidget) field(screen, "importButton");
+						// A field left at the top of the screen is clipped away: it is "inside the window", yet nobody sees it.
+						expect(input.getY() == submit.getY() && input.getRight() < submit.getX(),
+								"the field stands left of Import: field at " + input.getY() + ", button at " + submit.getY());
 						for (String key : new String[] { "skinset.apps.launcher", "skinset.apps.prism", "skinset.apps.skinshuffle", "skinset.add.mine", "skinset.add.browse" }) {
 							String text = net.minecraft.client.resources.language.I18n.get(key);
 							var button = widgets.stream().filter(b -> b.getMessage().getString().equals(text)).findFirst().orElse(null);

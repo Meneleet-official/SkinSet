@@ -3,6 +3,16 @@
 Release notes for GitHub Releases are cut from the section whose heading contains the tag's version number
 (tag `v1.0.0` uses the section headed `## 1.0.0`).
 
+## 1.0.1
+
+### Fixed
+
+- The text field on the Import screen was invisible (it was moved above the top of the window), so a name, UUID, link
+  or path could not be typed in view. Fabric and NeoForge.
+
+Paper and Velocity plugins are unchanged apart from the version number. Live servers and a real licensed account are
+still not verified.
+
 ## 1.0.0
 
 Platforms: Fabric and NeoForge (client and server), Paper and Velocity plugins, Minecraft 26.3.
