@@ -55,6 +55,78 @@ class CapeStoreTest {
 	}
 
 	@Test
+	void capesAddedUnsavedAreWrittenByOneSave(@TempDir Path dir) throws Exception {
+		java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+		javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(64, 32, java.awt.image.BufferedImage.TYPE_INT_ARGB), "png", png);
+		CapeStore store = new CapeStore(dir, dir);
+		String first = store.addUnsaved("One", png.toByteArray()).id;
+		String second = store.addUnsaved("Two", png.toByteArray()).id;
+		assertFalse(Files.exists(dir.resolve("capes.json")));
+
+		assertTrue(store.save());
+		String written = Files.readString(dir.resolve("capes.json"), StandardCharsets.UTF_8);
+		assertTrue(written.contains(first) && written.contains(second));
+	}
+
+	private static byte[] cape() throws IOException {
+		return cape(1);
+	}
+
+	private static byte[] cape(int blue) throws IOException {
+		java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(64, 32, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+		image.setRGB(0, 0, 0xFF000000 | blue);
+		java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+		javax.imageio.ImageIO.write(image, "png", png);
+		return png.toByteArray();
+	}
+
+	@Test
+	void whileTheLockIsHeldNothingIsWrittenAndTheChangeIsSavedLater(@TempDir Path dir) throws Exception {
+		Path index = dir.resolve("capes.json");
+		CapeStore restoring = new CapeStore(dir, dir);
+		CapeStore other = new CapeStore(dir, dir);
+		String restored = restoring.add("Restored", cape()).id; // not seen by "other" yet
+		String before = Files.readString(index, StandardCharsets.UTF_8);
+		Files.setLastModifiedTime(index, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 5000));
+		String added = other.addUnsaved("Added", cape()).id;
+
+		try (SafeFiles.Held held = SafeFiles.lock(dir.resolve("capes.json.lock"), 100)) {
+			assertNotNull(held);
+			assertFalse(other.save());
+			tick();
+			assertEquals(before, Files.readString(index, StandardCharsets.UTF_8), "nothing is written without the lock");
+		}
+		tick();
+
+		assertNotNull(other.byId(restored));
+		assertTrue(restoring.save()); // the first game must not take the other's cape, or its own, for removed
+		CapeStore read = new CapeStore(dir, dir);
+		assertNotNull(read.byId(restored));
+		assertNotNull(read.byId(added));
+	}
+
+	@Test
+	void namesFromABackupLoseFormatCharacters(@TempDir Path dir) throws Exception {
+		byte[] picture = cape();
+		String override = String.valueOf((char) 0x202E);
+		Path file = dir.resolve("library.zip");
+		LibraryBackup.write(new LibraryBackup.Snapshot(java.util.List.of(), java.util.List.of(), java.util.Map.of(),
+				java.util.List.of(new LibraryBackup.OutCape(UUID.randomUUID().toString(), "a" + override + "b", () -> picture),
+						new LibraryBackup.OutCape(UUID.randomUUID().toString(), override, () -> cape(2)))), file);
+
+		LibraryBackup.Plan plan = LibraryBackup.read(file, java.util.Set.of(), java.util.Map.of());
+
+		assertEquals(java.util.List.of("ab", "Cape"), plan.capes().stream().map(LibraryBackup.PlanCape::name).toList());
+	}
+
+	/** A second of client ticks. */
+	private static void tick() {
+		for (int i = 0; i < 20; i++) {
+			PendingSaves.tick();
+		}
+	}
+
+	@Test
 	void aDamagedIndexIsMovedAside(@TempDir Path dir) throws IOException {
 		Files.writeString(dir.resolve("capes.json"), "{ not json", StandardCharsets.UTF_8);
 		CapeStore store = new CapeStore(dir, dir);

@@ -17,7 +17,7 @@ import java.util.Set;
 /**
  * The library: skins as 3D figures, grouped in folders that can hold folders. At each level the cards are the folders
  * (each showing what is inside), the skins that are not in a folder, then "add a skin" and "new folder"; inside a
- * folder there is a way back first. Left click wears a look, right click opens its editor (on a folder: a menu),
+ * folder there is a way back first. Left click wears a look, right click opens its menu (a folder has its own),
  * Ctrl + right click marks it (several can be marked, to delete or move them together), arrow keys move the selection
  * and Enter wears the selected look. Looks and folders are dragged: onto a folder to put them in it, onto the edge
  * of a card to put them before or after it, onto a name in the path above to move them there. A search looks in
@@ -31,6 +31,11 @@ final class SkinGrid extends CardGrid {
 		void apply(SkinPreset p);
 
 		void edit(SkinPreset p);
+
+		/** Right click on a look (or the keyboard): its menu, at a screen point. Without one, the editor opens. */
+		default void cardMenu(SkinPreset p, int x, int y) {
+			edit(p);
+		}
 
 		/** Ctrl + right click: mark or unmark, and show it in the preview without wearing it. */
 		void toggleMark(SkinPreset p);
@@ -230,6 +235,7 @@ final class SkinGrid extends CardGrid {
 	private int lastCell = -1;
 	private boolean lastLeft;
 	private long lastClickAt;
+	private boolean menuFromKeys;
 
 	@Override
 	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
@@ -408,7 +414,7 @@ final class SkinGrid extends CardGrid {
 	}
 
 	/**
-	 * Skins: left click selects, two in a row apply, right click opens the editor, Ctrl/Shift + click (either button)
+	 * Skins: left click selects, two in a row apply, right click opens the card's menu, Ctrl/Shift + click (either button)
 	 * marks. Folders open on release (so they can be dragged); a right click on one opens its menu.
 	 */
 	@Override
@@ -439,13 +445,44 @@ final class SkinGrid extends CardGrid {
 		if (modifier) {
 			actions.toggleMark(e.skin);
 		} else if (!left) {
-			actions.edit(e.skin); // right click opens the editor
+			openCardMenu(e.skin, (int) clickX, (int) clickY);
 		} else if (twice) {
 			actions.apply(e.skin);
 		} else {
 			actions.select(e.skin);
 		}
 		return true;
+	}
+
+	private void openCardMenu(SkinPreset p, int x, int y) {
+		actions.select(p);
+		actions.cardMenu(p, x, y);
+	}
+
+	/** Opens the menu of the selected look at the middle of its card, for the keyboard; false when no card shows it. */
+	public boolean openMenuForSelected() {
+		int cell = selectedIndex();
+		if (cell < 0) {
+			return false;
+		}
+		revealNow(cell);
+		menuFromKeys = true;
+		try {
+			openCardMenu(selected, cellLeft(cell) + cardW() / 2, cellTop(cell) + cardH() / 2);
+		} finally {
+			menuFromKeys = false;
+		}
+		return true;
+	}
+
+	/** True only during a {@link Actions#cardMenu} call made by {@link #openMenuForSelected}. */
+	boolean menuFromKeys() {
+		return menuFromKeys;
+	}
+
+	@Override
+	boolean liftEnabled() {
+		return !dragging;
 	}
 
 	/** The icons a card of the library shows now, top to bottom. */
@@ -507,7 +544,7 @@ final class SkinGrid extends CardGrid {
 	void contextClicked(int index, boolean ctrl) {
 		Entry e = entries.get(index);
 		if (e.kind == Kind.SKIN) {
-			actions.edit(e.skin);
+			openCardMenu(e.skin, (int) clickX, (int) clickY);
 		} else if (e.kind == Kind.FOLDER) {
 			actions.folderMenu(e.folder, (int) clickX, (int) clickY);
 		}
@@ -617,7 +654,8 @@ final class SkinGrid extends CardGrid {
 			figure.draw(g, tex, p.slim(), x, w, y + 4, y + h - 16, hover);
 		}
 		// One column down the left edge: the tick (when marking), the star, the eye, the double square; whichever apply.
-		drawMarks(g, x, y, isMarked || anyMarks, isMarked, p.favorite, wheelIds.contains(p.id), p.watchPath != null, duplicates.contains(p.id));
+		drawMarks(g, x, y, isMarked || anyMarks, isMarked, p.favorite, wheelIds.contains(p.id), p.watchPath != null, duplicates.contains(p.id),
+				hover || isSelected);
 		Ui.centered(g, font, Component.literal(p.name), x + w / 2, y + h - 13, w - 6,
 				nameColor(isApplied, isSelected, isMarked, hover));
 	}

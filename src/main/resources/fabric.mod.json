@@ -24,7 +24,8 @@
 	"environment": "*",
 	"entrypoints": {
 		"main": ["dev.skinset.SkinSetMain"],
-		"client": ["dev.skinset.client.SkinSetClient"]
+		"client": ["dev.skinset.client.SkinSetClient"],
+		"modmenu": ["dev.skinset.client.ModMenuIntegration"]
 	},
 	"mixins": [
 		"skinset.mixins.json",
@@ -42,5 +43,8 @@
 		"minecraft": "~26.3",
 		"java": ">=25",
 		"fabric-api": "*"
+	},
+	"suggests": {
+		"modmenu": "*"
 	}
 }

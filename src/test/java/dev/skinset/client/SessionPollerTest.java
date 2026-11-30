@@ -1,5 +1,6 @@
 package dev.skinset.client;
 
+import dev.skinset.core.ExpectedLook;
 import dev.skinset.refresh.SessionFetcher;
 import dev.skinset.refresh.SessionProfile;
 import dev.skinset.refresh.Textures;
@@ -11,6 +12,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -169,6 +171,182 @@ class SessionPollerTest {
 		assertEquals(SessionPoller.Result.CHANGED, poller.run(p -> {
 		}));
 		assertEquals(3, f.fetchTimes.size());
+	}
+
+	private static final ExpectedLook NEW = new ExpectedLook("bb", false, false, null);
+
+	private static SessionProfile profile(String skin) {
+		return new SessionProfile(value(skin, null), "joined-sig");
+	}
+
+	/** A scripted join handshake that notes what happened and when. */
+	private static final class Join implements SessionPoller.Handshake {
+		final List<String> serverIds = new ArrayList<>();
+		final List<Long> times = new ArrayList<>();
+		int asked;
+		private final Fake fake;
+		private final Function<Integer, SessionProfile> answers;
+		Runnable duringJoin = () -> {
+		};
+
+		Join(Fake fake, Function<Integer, SessionProfile> answers) {
+			this.fake = fake;
+			this.answers = answers;
+		}
+
+		@Override
+		public void join(String serverId) {
+			serverIds.add(serverId);
+			times.add(fake.now);
+			duringJoin.run();
+		}
+
+		@Override
+		public SessionProfile hasJoined(String serverId) {
+			assertEquals(serverIds.get(serverIds.size() - 1), serverId);
+			asked++;
+			return answers.apply(asked);
+		}
+	}
+
+	private static SessionPoller expecting(Fake f, SessionFetcher fetcher, SessionPoller.Handshake join, BooleanSupplier cancelled) {
+		return new SessionPoller(fetcher, ID, null, null, () -> f.now, f::sleep, cancelled).expecting(NEW, join);
+	}
+
+	@Test
+	void theJoinAnswerIsTakenBeforeAnySessionProbe() {
+		Fake f = new Fake();
+		Join join = new Join(f, n -> profile("bb"));
+		SessionPoller poller = expecting(f, f.fetcher(n -> answer("bb", null)), join, () -> false);
+		AtomicReference<SessionProfile> got = new AtomicReference<>();
+		assertEquals(SessionPoller.Result.CHANGED, poller.run(got::set));
+		assertEquals(SessionPoller.Source.JOIN, poller.source());
+		assertEquals("joined-sig", got.get().signature());
+		assertEquals(List.of(0L), join.times);
+		assertEquals(0, f.fetchTimes.size());
+		assertEquals(0, f.sleeps.size());
+	}
+
+	@Test
+	void twoJoinsAtMostWithFreshRandomIdsBetweenTheSessionProbes() {
+		Fake f = new Fake();
+		Join join = new Join(f, n -> profile("aa"));
+		SessionPoller poller = expecting(f, f.fetcher(n -> answer("aa", null)), join, () -> false);
+		assertEquals(SessionPoller.Result.TIMEOUT, poller.run(p -> {
+			throw new AssertionError("never the expected skin");
+		}));
+		assertEquals(List.of(0L, 3000L), join.times);
+		assertEquals(List.of(400L, 1100L, 2100L, 3600L), f.fetchTimes.subList(0, 4));
+		assertTrue(join.serverIds.get(0).matches("[0-9a-f]{40}"));
+		assertTrue(join.serverIds.get(1).matches("[0-9a-f]{40}"));
+		assertFalse(join.serverIds.get(0).equals(join.serverIds.get(1)));
+	}
+
+	@Test
+	void onlyTheExpectedLookIsTakenFromEitherSource() {
+		Fake f = new Fake();
+		Join join = new Join(f, n -> profile("aa"));
+		// The first answer already differs from anything known and still is not it.
+		SessionPoller poller = expecting(f, f.fetcher(n -> n < 3 ? answer("cc", null) : answer("bb", null)), join, () -> false);
+		assertEquals(SessionPoller.Result.CHANGED, poller.run(p -> {
+		}));
+		assertEquals(SessionPoller.Source.SESSION, poller.source());
+		assertEquals(3, f.fetchTimes.size());
+	}
+
+	@Test
+	void theSecondJoinCanWin() {
+		Fake f = new Fake();
+		Join join = new Join(f, n -> n == 1 ? null : profile("bb"));
+		SessionPoller poller = expecting(f, f.fetcher(n -> answer("aa", null)), join, () -> false);
+		assertEquals(SessionPoller.Result.CHANGED, poller.run(p -> {
+		}));
+		assertEquals(SessionPoller.Source.JOIN, poller.source());
+		assertEquals(3000L, f.now);
+		assertEquals(3, f.fetchTimes.size());
+	}
+
+	@Test
+	void aFailingJoinFallsThroughWithoutThePause() {
+		Fake f = new Fake();
+		int[] tries = {0};
+		SessionPoller.Handshake failing = new SessionPoller.Handshake() {
+			@Override
+			public void join(String serverId) throws Exception {
+				tries[0]++;
+				throw new java.io.IOException("429");
+			}
+
+			@Override
+			public SessionProfile hasJoined(String serverId) {
+				throw new AssertionError("the join failed");
+			}
+		};
+		SessionPoller poller = expecting(f, f.fetcher(n -> n < 5 ? answer("aa", null) : answer("bb", null)), failing, () -> false);
+		assertEquals(SessionPoller.Result.CHANGED, poller.run(p -> {
+		}));
+		assertEquals(2, tries[0]);
+		assertEquals(List.of(400L, 1100L, 2100L, 3600L, 5600L), f.fetchTimes);
+	}
+
+	@Test
+	void theSecondJoinDoesNotWaitOutARateLimitPause() {
+		Fake f = new Fake();
+		Join join = new Join(f, n -> n == 1 ? null : profile("bb"));
+		SessionPoller poller = expecting(f, f.fetcher(n -> SessionFetcher.Answer.RATE_LIMITED), join, () -> false);
+		assertEquals(SessionPoller.Result.CHANGED, poller.run(p -> {
+		}));
+		assertEquals(3000L, f.now);
+		assertEquals(1, f.fetchTimes.size());
+	}
+
+	@Test
+	void cancelledDuringTheJoinAsksNothingMore() {
+		Fake f = new Fake();
+		boolean[] cancelled = {false};
+		Join join = new Join(f, n -> profile("bb"));
+		join.duringJoin = () -> cancelled[0] = true;
+		SessionPoller poller = expecting(f, f.fetcher(n -> answer("bb", null)), join, () -> cancelled[0]);
+		assertEquals(SessionPoller.Result.CANCELLED, poller.run(p -> {
+			throw new AssertionError("cancelled");
+		}));
+		assertEquals(0, join.asked);
+		assertEquals(0, f.fetchTimes.size());
+	}
+
+	@Test
+	void cancelledDuringHasJoinedReportsNothing() {
+		Fake f = new Fake();
+		boolean[] cancelled = {false};
+		Join join = new Join(f, n -> {
+			cancelled[0] = true;
+			return profile("bb");
+		});
+		SessionPoller poller = expecting(f, f.fetcher(n -> answer("bb", null)), join, () -> cancelled[0]);
+		assertEquals(SessionPoller.Result.CANCELLED, poller.run(p -> {
+			throw new AssertionError("cancelled");
+		}));
+	}
+
+	@Test
+	void cancelledBeforeTheFirstJoinMakesNone() {
+		Fake f = new Fake();
+		Join join = new Join(f, n -> profile("bb"));
+		assertEquals(SessionPoller.Result.CANCELLED, expecting(f, f.fetcher(n -> answer("bb", null)), join, () -> true).run(p -> {
+		}));
+		assertEquals(0, join.serverIds.size());
+	}
+
+	@Test
+	void withoutAnExpectedLookThereIsNoJoin() {
+		Fake f = new Fake();
+		Join join = new Join(f, n -> profile("bb"));
+		SessionPoller poller = new SessionPoller(f.fetcher(n -> answer("bb", null)), ID, null, "aa", () -> f.now, f::sleep, () -> false)
+				.expecting(null, join);
+		assertEquals(SessionPoller.Result.CHANGED, poller.run(p -> {
+		}));
+		assertEquals(0, join.serverIds.size());
+		assertEquals(SessionPoller.Source.SESSION, poller.source());
 	}
 
 	@Test

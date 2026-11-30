@@ -29,7 +29,7 @@ final class HelpScreen extends Screen {
 		heading("mouse");
 		row(Component.translatable("skinset.help.key.click"), "select");
 		row(Component.translatable("skinset.help.key.double"), "wear");
-		row(Component.translatable("skinset.help.key.right"), "edit");
+		row(Component.translatable("skinset.help.key.right"), "menu");
 		row(Component.translatable("skinset.help.key.mark"), "mark");
 		row(Component.translatable("skinset.help.key.drag"), "drag");
 		row(Component.translatable("skinset.help.key.drop"), "drop");

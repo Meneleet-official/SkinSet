@@ -15,15 +15,19 @@ import java.util.UUID;
 /** Local-only preset library in the shared folder: one for all accounts, or (a setting) one for each. */
 public final class PresetStore {
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+	/** How long a save waits for another game's lock: this may run on the render thread. */
+	private static final long LOCK_WAIT_MS = 300;
+	/** The wait before memory is given up for another library (an account switch). */
+	private static final long SWITCH_WAIT_MS = 2_000;
 	/** This game folder's own copy (older versions kept the library here); its skins are moved to the shared library once. */
-	private final Path instanceRoot = Platform.configDir().resolve("skinset");
+	private final Path instanceRoot;
 	/** The folder of every library on this computer, shared by all game folders (modpacks). */
-	private final Path base = LibraryPaths.sharedRoot();
+	private final Path base;
 	/** The library in use: {@code <base>/accounts/shared}, or {@code <base>/accounts/<uuid>} when each account has its own. */
 	private Path root;
 	private static final String SHARED = "shared";
 	/** How the libraries are kept. In the shared folder, so every game folder agrees. */
-	private final Path modeFile = base.resolve("library-mode.json");
+	private final Path modeFile;
 	private boolean perAccount;
 	private String account;
 	private long indexStamp;
@@ -35,6 +39,9 @@ public final class PresetStore {
 	private boolean blocked;
 	/** The index (or a look's picture) did not reach the disk. */
 	private boolean indexWriteFailed;
+	/** Memory holds changes of the index that are not on the disk yet: they are tried again, and nothing reloads over them. */
+	private boolean pending;
+	private final java.util.function.LongPredicate retry = this::retrySave;
 	/** One of the small files (folders, order, layout, state) did not reach the disk. */
 	private boolean smallWriteFailed;
 	private int recovered;
@@ -71,12 +78,22 @@ public final class PresetStore {
 		boolean perAccount;
 	}
 
-	private static final PresetStore INSTANCE = new PresetStore();
+	/** Made on first use, so that the class can be loaded (and tested on a folder of its own) without a running game. */
+	private static final class Holder {
+		static final PresetStore INSTANCE = new PresetStore();
+	}
 
 	private PresetStore() {
+		this(Platform.configDir().resolve("skinset"), LibraryPaths.sharedRoot(), currentAccount());
+	}
+
+	PresetStore(Path instanceRoot, Path base, String account) {
+		this.instanceRoot = instanceRoot;
+		this.base = base;
+		this.modeFile = base.resolve("library-mode.json");
 		migrate();
 		loadMode();
-		useAccount(currentAccount());
+		useAccount(account);
 	}
 
 	private void loadMode() {
@@ -103,6 +120,7 @@ public final class PresetStore {
 		if (shared == sharedLibrary()) {
 			return;
 		}
+		retrySave(SWITCH_WAIT_MS); // under the old mode's paths
 		perAccount = !shared;
 		Mode mode = new Mode();
 		mode.perAccount = perAccount;
@@ -135,6 +153,7 @@ public final class PresetStore {
 		if (key.equals(account)) {
 			return;
 		}
+		retrySave(SWITCH_WAIT_MS);
 		account = key;
 		openLibrary(false);
 	}
@@ -142,6 +161,7 @@ public final class PresetStore {
 	private void openLibrary(boolean merge) {
 		Path own = base.resolve("accounts").resolve(account.replaceAll("[^A-Za-z0-9._-]", "_"));
 		root = perAccount ? own : base.resolve("accounts").resolve(SHARED);
+		Path before = index;
 		index = root.resolve("presets.json");
 		foldersFile = root.resolve("folders.json");
 		orderFile = root.resolve("folder-order.json");
@@ -151,11 +171,19 @@ public final class PresetStore {
 		if (!perAccount && (merge || !Files.isRegularFile(index))) {
 			mergeAccounts(own);
 		}
+		state = new State();
+		if (pending && index.equals(before)) {
+			loadState(); // the same library, with changes still to be written: memory is newer than the disk
+			return;
+		}
+		if (pending) {
+			Log.LOG.warn("Changes of the skin library at {} could not be saved before leaving it", before);
+			pending = false;
+		}
 		presets.clear();
 		extraFolders.clear();
 		folderOrder.clear();
 		layout.clear();
-		state = new State();
 		load();
 		loadState();
 		if (adopted) {
@@ -337,7 +365,7 @@ public final class PresetStore {
 
 	/** Did the last change fail to reach the disk (or could the library not be read, so that nothing may be written)? */
 	public boolean writeFailed() {
-		return indexWriteFailed || smallWriteFailed || blocked;
+		return indexWriteFailed || pending || smallWriteFailed || blocked;
 	}
 
 	private static boolean validId(String id) {
@@ -493,6 +521,9 @@ public final class PresetStore {
 			useAccount(now); // another Minecraft account is in use: its own library
 			return true;
 		}
+		if (pending) {
+			return retrySave(0); // a save joins what the other game wrote; reloading would drop what is not written yet
+		}
 		try {
 			long stamp = Files.isRegularFile(index) ? Files.getLastModifiedTime(index).toMillis() : 0;
 			if (blocked || stamp != indexStamp) {
@@ -507,7 +538,7 @@ public final class PresetStore {
 
 	/** One shared instance, so a late background import can never write into a stale copy. */
 	public static PresetStore get() {
-		return INSTANCE;
+		return Holder.INSTANCE;
 	}
 
 	public Path folder() {
@@ -521,6 +552,9 @@ public final class PresetStore {
 
 	/** Re-reads the index and PNGs from disk (for people editing skins in an external program). */
 	public void reload() {
+		if (!retrySave(LOCK_WAIT_MS)) {
+			return;
+		}
 		presets.clear();
 		extraFolders.clear();
 		folderOrder.clear();
@@ -666,6 +700,33 @@ public final class PresetStore {
 		saveLayout();
 	}
 
+	/** The order wanted for what one folder holds (null = the top level), as keys. */
+	public record LevelOrder(String parent, List<String> keys) {
+	}
+
+	/**
+	 * Puts the keys of each wanted order one right after the other, folder by folder: at least one folder, then more while
+	 * {@code more} says so. All of it is one write. Returns how many of {@code orders} were done.
+	 */
+	public int arrangeLevels(List<LevelOrder> orders, java.util.function.BooleanSupplier more) {
+		boolean changed = false;
+		int done = 0;
+		while (done < orders.size() && (done == 0 || more.getAsBoolean())) {
+			String parent = orders.get(done).parent();
+			List<String> order = levelKeys(parent);
+			if (LibraryPaths.arrange(order, orders.get(done).keys())) {
+				layout.keySet().removeIf(k -> k.equalsIgnoreCase(parent == null ? "" : parent));
+				layout.put(parent == null ? "" : parent, order);
+				changed = true;
+			}
+			done++;
+		}
+		if (changed) {
+			saveLayout();
+		}
+		return done;
+	}
+
 	private void saveLayout() {
 		try (SafeFiles.Held lock = lockIndex()) {
 			saveLayoutLocked();
@@ -763,6 +824,23 @@ public final class PresetStore {
 		extraFolders.add(n);
 		saveFolders();
 		return n;
+	}
+
+	/** Makes many folders from typed paths with one write; blank ones and those that are there already are left out. */
+	public void createFolders(List<String> names) {
+		java.util.TreeSet<String> have = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+		have.addAll(folders());
+		boolean changed = false;
+		for (String name : names) {
+			String n = cleanPath(name);
+			if (n != null && have.add(n)) {
+				extraFolders.add(n);
+				changed = true;
+			}
+		}
+		if (changed) {
+			saveFolders();
+		}
 	}
 
 	/**
@@ -1006,10 +1084,21 @@ public final class PresetStore {
 
 	/** Adds many looks with one write of the index. Call on the render thread. */
 	public List<SkinPreset> addAll(List<Incoming> skins) throws SkinException {
+		return addAll(skins, (p, i) -> {
+		});
+	}
+
+	/**
+	 * As {@link #addAll(List)}; {@code dress} gets each look made, with its place in {@code skins}, before the index is
+	 * written. When a later one fails, the looks already made stay in the library as they were dressed.
+	 */
+	public List<SkinPreset> addAll(List<Incoming> skins, java.util.function.ObjIntConsumer<SkinPreset> dress) throws SkinException {
 		List<SkinPreset> made = new ArrayList<>();
 		try {
 			for (Incoming s : skins) {
-				made.add(create(s.name(), s.model(), s.skin()));
+				SkinPreset p = create(s.name(), s.model(), s.skin());
+				dress.accept(p, made.size());
+				made.add(p);
 			}
 		} finally {
 			if (!made.isEmpty()) {
@@ -1140,34 +1229,66 @@ public final class PresetStore {
 		}
 	}
 
+	/**
+	 * Writes the index, joined with what another game wrote meanwhile. Without the lock nothing is written: the changes
+	 * stay pending (see {@link PendingSaves}) and {@link #writeFailed()} says so until a later save goes through.
+	 */
 	public void save() {
+		save(LOCK_WAIT_MS);
+	}
+
+	private void save(long waitMs) {
 		if (blocked) {
 			indexWriteFailed = true;
 			return;
 		}
-		try (SafeFiles.Held lock = lockIndex()) {
-			if (lock != null) {
-				mergeDiskChanges();
-			} else {
-				Log.LOG.warn("The skin library is locked by another game; saving without joining its changes");
+		try (SafeFiles.Held lock = lockIndex(waitMs)) {
+			if (lock == null) {
+				if (!pending) {
+					Log.LOG.warn("The skin library is locked by another game; it will be saved later");
+				}
+				keepPending();
+				return;
 			}
+			mergeDiskChanges();
 			List<SkinPreset> all = new ArrayList<>(presets);
 			all.addAll(unavailable);
 			SafeFiles.writeKeepingBackup(index, GSON.toJson(all));
 			indexStamp = Files.getLastModifiedTime(index).toMillis();
 			indexWriteFailed = false;
+			pending = false;
 			rememberBaseline();
 		} catch (IOException e) {
-			indexWriteFailed = true;
-			Log.LOG.warn("Could not save the skin library", e);
+			if (!pending) {
+				Log.LOG.warn("Could not save the skin library", e);
+			}
+			keepPending();
 		} finally {
 			publish();
 		}
 	}
 
-	/** The index's lock shared by all running games, or null when it was not free within a short wait (this may run on the render thread). */
+	private void keepPending() {
+		indexWriteFailed = true;
+		pending = true;
+		PendingSaves.add(retry);
+	}
+
+	/** Tries to write what is pending; true when nothing is left. */
+	private boolean retrySave(long waitMs) {
+		if (pending) {
+			save(waitMs);
+		}
+		return !pending;
+	}
+
+	/** The index's lock shared by all running games, or null when it was not free within the wait. */
+	private SafeFiles.Held lockIndex(long waitMs) {
+		return SafeFiles.lock(index.resolveSibling(index.getFileName() + ".lock"), waitMs);
+	}
+
 	private SafeFiles.Held lockIndex() {
-		return SafeFiles.lock(index.resolveSibling(index.getFileName() + ".lock"), 300);
+		return lockIndex(LOCK_WAIT_MS);
 	}
 
 	/** What each look looked like when this game last read or wrote the index: id to its JSON. */
@@ -1184,51 +1305,47 @@ public final class PresetStore {
 	}
 
 	/** If another game wrote the index since this one read it, joins its changes with ours (see {@link LibraryMerge}). */
-	private void mergeDiskChanges() {
-		try {
-			long stamp = Files.isRegularFile(index) ? Files.getLastModifiedTime(index).toMillis() : 0;
-			if (stamp == 0 || stamp == indexStamp) {
-				return;
-			}
-			List<SkinPreset> disk = parseIndex(index);
-			if (disk == null) {
-				return; // damaged: not merged, and the backup keeps what was there
-			}
-			List<SkinPreset> memory = new ArrayList<>(presets);
-			memory.addAll(unavailable);
-			java.util.Set<String> changed = new java.util.HashSet<>();
-			java.util.Set<String> present = new java.util.HashSet<>();
-			for (SkinPreset p : memory) {
-				present.add(p.id);
-				if (!GSON.toJson(p).equals(baseline.get(p.id))) {
-					changed.add(p.id);
-				}
-			}
-			java.util.Set<String> removed = new java.util.HashSet<>(baseline.keySet());
-			removed.removeAll(present);
-			java.util.Map<String, SkinPreset> have = new java.util.HashMap<>();
-			memory.forEach(p -> have.put(p.id, p));
-			List<SkinPreset> merged = LibraryMerge.merge(disk, memory, removed, changed);
-			presets.clear();
-			unavailable.clear();
-			for (SkinPreset p : merged) {
-				if (p == null || !validId(p.id)) {
-					continue;
-				}
-				SkinPreset mine = have.get(p.id);
-				if (mine != null && mine != p) {
-					copyFields(p, mine); // the look objects the screens hold stay the same
-					p = mine;
-				}
-				if (p.name == null) {
-					p.name = "Skin " + p.id.substring(0, 8);
-				}
-				(Files.isRegularFile(fileOf(p)) ? presets : unavailable).add(p);
-			}
-			applyWorn();
-		} catch (IOException e) {
-			Log.LOG.warn("Could not join the changes of another game to the skin library", e);
+	private void mergeDiskChanges() throws IOException {
+		long stamp = Files.isRegularFile(index) ? Files.getLastModifiedTime(index).toMillis() : 0;
+		if (stamp == 0 || stamp == indexStamp) {
+			return;
 		}
+		List<SkinPreset> disk = parseIndex(index);
+		if (disk == null) {
+			return; // damaged: not merged, and the backup keeps what was there
+		}
+		List<SkinPreset> memory = new ArrayList<>(presets);
+		memory.addAll(unavailable);
+		java.util.Set<String> changed = new java.util.HashSet<>();
+		java.util.Set<String> present = new java.util.HashSet<>();
+		for (SkinPreset p : memory) {
+			present.add(p.id);
+			if (!GSON.toJson(p).equals(baseline.get(p.id))) {
+				changed.add(p.id);
+			}
+		}
+		java.util.Set<String> removed = new java.util.HashSet<>(baseline.keySet());
+		removed.removeAll(present);
+		java.util.Map<String, SkinPreset> have = new java.util.HashMap<>();
+		memory.forEach(p -> have.put(p.id, p));
+		List<SkinPreset> merged = LibraryMerge.merge(disk, memory, removed, changed);
+		presets.clear();
+		unavailable.clear();
+		for (SkinPreset p : merged) {
+			if (p == null || !validId(p.id)) {
+				continue;
+			}
+			SkinPreset mine = have.get(p.id);
+			if (mine != null && mine != p) {
+				copyFields(p, mine); // the look objects the screens hold stay the same
+				p = mine;
+			}
+			if (p.name == null) {
+				p.name = "Skin " + p.id.substring(0, 8);
+			}
+			(Files.isRegularFile(fileOf(p)) ? presets : unavailable).add(p);
+		}
+		applyWorn();
 	}
 
 	private static void copyFields(SkinPreset from, SkinPreset to) {
@@ -1314,8 +1431,11 @@ public final class PresetStore {
 				Log.LOG.warn("Could not read {}", foldersFile.getFileName(), e);
 			}
 		}
+		baseline.clear();
 		loadIndex();
-		rememberBaseline();
+		if (!pending) { // a recovered list that is not written yet counts as changed here
+			rememberBaseline();
+		}
 		rememberSmallFiles();
 		publish();
 	}

@@ -69,6 +69,11 @@ abstract class CardGrid extends AbstractWidget {
 	void activated(int index) {
 	}
 
+	/** Whether the card under the mouse rises a little. */
+	boolean liftEnabled() {
+		return true;
+	}
+
 	/** Index of the selected card, or -1. Used for keyboard navigation. */
 	int selectedIndex() {
 		return -1;
@@ -118,6 +123,8 @@ abstract class CardGrid extends AbstractWidget {
 	protected double clickX;
 	protected double clickY;
 	private int cols = 1;
+	/** How far each card has risen under the mouse, 0 to 1. */
+	private float[] lift = new float[0];
 
 	/** What the metrics were worked out for: they are redone only when the grid's size or the card size setting changes. */
 	private int metricsW = -1;
@@ -209,6 +216,12 @@ abstract class CardGrid extends AbstractWidget {
 		clampScroll();
 	}
 
+	/** Scrolls to a card at once, so that its place on screen can be used right away. */
+	final void revealNow(int cell) {
+		ensureVisible(cell);
+		scroll = scrollTarget;
+	}
+
 	private boolean barVisible() {
 		return contentHeight() > getHeight();
 	}
@@ -236,15 +249,26 @@ abstract class CardGrid extends AbstractWidget {
 		}
 		g.enableScissor(getX(), getY(), getX() + getWidth(), getY() + getHeight());
 		boolean inside = isMouseOver(mouseX, mouseY);
+		if (lift.length != cardCount()) {
+			lift = new float[cardCount()];
+		}
+		float ease = (float) (1 - Math.exp(-dt * 14));
 		for (int cell = 0; cell < cardCount(); cell++) {
 			int x = cellX(cell);
 			int y = cellY(cell);
+			boolean hover = inside && mouseX >= x && mouseX < x + cardW && mouseY >= y && mouseY < y + cardH;
+			lift[cell] += ((hover && liftEnabled() ? 1 : 0) - lift[cell]) * ease;
 			if (y + cardH < getY() || y > getY() + getHeight()) {
 				continue;
 			}
-			boolean hover = inside && mouseX >= x && mouseX < x + cardW && mouseY >= y && mouseY < y + cardH;
-			drawCardBase(g, x, y, cardW, cardH, hover);
-			drawCard(g, cell, x, y, cardW, cardH, hover);
+			// Only the drawing rises: clicks and drops keep using the card's resting place.
+			int drawnY = y - (lift[cell] > 0.5f ? 1 : 0);
+			drawCardBase(g, x, drawnY, cardW, cardH, hover);
+			int glow = Math.round(0x66 * lift[cell]);
+			if (glow > 0) {
+				g.outline(x, drawnY, cardW, cardH, Ui.alpha(Ui.accent(), glow));
+			}
+			drawCard(g, cell, x, drawnY, cardW, cardH, hover);
 		}
 		if (barVisible()) {
 			int bx = getX() + getWidth() - BAR;
@@ -380,10 +404,10 @@ abstract class CardGrid extends AbstractWidget {
 	 * <li>selected: the card the preview on the left shows and the buttons act on: accent frame and tint;</li>
 	 * <li>marked: picked for doing something with several at once (Ctrl + click): a tint of the accent with a faint accent
 	 * edge, and the tick of {@link #drawMarks} in the corner (the same tick as in multi-choice pop-up lists);</li>
-	 * <li>worn: what is on right now: a thick accent bar along the bottom (and the name in the accent colour, set by the
-	 * caller).</li>
+	 * <li>worn: what is on right now: a thick accent bar along the bottom, a green tick top right on cards wide enough
+	 * (and the name in the accent colour, set by the caller).</li>
 	 * </ul>
-	 * Under the mouse a card only gets lighter (drawn by the grid itself) and its figure turns to face you.
+	 * Under the mouse a card gets lighter and rises a little (drawn by the grid itself) and its figure turns to face you.
 	 */
 	static void drawStates(GuiGraphicsExtractor g, int x, int y, int w, int h, boolean selected, boolean marked, boolean worn,
 			boolean anyMarks, boolean hover) {
@@ -400,6 +424,11 @@ abstract class CardGrid extends AbstractWidget {
 		}
 		if (worn) {
 			g.fill(x + 1, y + h - 4, x + w - 1, y + h - 1, accent);
+			if (w >= 40) {
+				// Green, because an accent tick top left already means "marked".
+				g.fill(x + w - 12, y + 3, x + w - 3, y + 12, 0xA0101312);
+				Icon.CHECK.draw(g, x + w - 11, y + 4, 0xFF8FE07A);
+			}
 		}
 	}
 
@@ -431,7 +460,7 @@ abstract class CardGrid extends AbstractWidget {
 	}
 
 	/** The icons a card can carry, in the order they stand in a column down its left edge. */
-	enum Mark { SELECT, FAVORITE, WHEEL, FOLLOWS, DUPLICATE }
+	enum Mark { SELECT, FAVORITE, FOLLOWS, DUPLICATE, WHEEL }
 
 	static final int MARK_X = 4;
 	static final int MARK_Y = 4;
@@ -447,14 +476,14 @@ abstract class CardGrid extends AbstractWidget {
 		if (favorite) {
 			out.add(Mark.FAVORITE);
 		}
-		if (wheel) {
-			out.add(Mark.WHEEL);
-		}
 		if (follows) {
 			out.add(Mark.FOLLOWS);
 		}
 		if (duplicate) {
 			out.add(Mark.DUPLICATE);
+		}
+		if (wheel) {
+			out.add(Mark.WHEEL); // last, so that its faint form never moves the others
 		}
 		return out;
 	}
@@ -475,11 +504,16 @@ abstract class CardGrid extends AbstractWidget {
 
 	/**
 	 * The icons of a card, all in the interface colour: a tick when marked (and a faint one on every card while looks
-	 * are being marked, so that more can be clicked), a star for a favourite, a wheel for a look on the quick-switch wheel,
-	 * an eye for a look that follows a file,
-	 * two squares for a picture that is in the library twice.
+	 * are being marked, so that more can be clicked), a star for a favourite, an eye for a look that follows a file,
+	 * two squares for a picture that is in the library twice, and last a wheel for a look on the quick-switch wheel.
 	 */
 	static void drawMarks(GuiGraphicsExtractor g, int x, int y, boolean select, boolean marked, boolean favorite, boolean wheel, boolean follows, boolean duplicate) {
+		drawMarks(g, x, y, select, marked, favorite, wheel, follows, duplicate, true);
+	}
+
+	/** As above; the wheel is in the interface colour when {@code lit} (a hovered or selected card) and faint otherwise. */
+	static void drawMarks(GuiGraphicsExtractor g, int x, int y, boolean select, boolean marked, boolean favorite, boolean wheel, boolean follows, boolean duplicate,
+			boolean lit) {
 		int accent = Ui.accent() | 0xFF000000;
 		int row = 0;
 		for (Mark mark : marksShown(select, favorite, wheel, follows, duplicate)) {
@@ -489,7 +523,7 @@ abstract class CardGrid extends AbstractWidget {
 				// Quiet marks in the interface colour; the duplicate keeps its own yellow so it stands out.
 				case SELECT -> Icon.CHECK.draw(g, ix, iy, marked ? accent : Ui.alpha(accent, 0x50));
 				case FAVORITE -> Icon.STAR.draw(g, ix, iy, accent);
-				case WHEEL -> Icon.WHEEL.draw(g, ix, iy, accent); // on the quick-switch wheel
+				case WHEEL -> Icon.WHEEL.draw(g, ix, iy, lit ? accent : Ui.alpha(0xFFFFFFFF, 0x40)); // on the quick-switch wheel
 				case FOLLOWS -> Icon.EYE.draw(g, ix, iy, Ui.alpha(accent, 0xC0));
 				case DUPLICATE -> Icon.DUPLICATE.draw(g, ix, iy, 0xFFFFFFFF);
 			}

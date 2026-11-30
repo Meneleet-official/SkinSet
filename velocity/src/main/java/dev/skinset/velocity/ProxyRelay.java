@@ -4,9 +4,7 @@ import dev.skinset.protocol.Frames;
 import dev.skinset.protocol.Relay;
 import dev.skinset.refresh.SessionProfile;
 
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -29,7 +27,7 @@ import java.util.function.Consumer;
  * with CAPS itself.
  * <p>
  * A player who moves to another server of the network reconnects to it, and the client says HELLO again; the shared
- * {@link Relay} only brings a player up to date once, so this class re-sends the looks of everyone else then.
+ * {@link Relay} answers that by sending the looks of everyone else once more, soon after the switch ({@link #switched}).
  */
 final class ProxyRelay {
 	/** What the proxy does with a frame after this class has seen it. */
@@ -44,14 +42,6 @@ final class ProxyRelay {
 
 	private final Relay relay;
 	private final boolean enabled;
-	/** The REMOTE frame of every look the relay holds now, by player: what a player who comes back must be sent. */
-	private final Map<UUID, byte[]> looks = new HashMap<>();
-	/** Players who have said HELLO since they joined the proxy. */
-	private final Set<UUID> greeted = new HashSet<>();
-	/** When each player was last brought up to date again: a repeated HELLO within this long of it is not answered. */
-	private final Map<UUID, Long> caughtUp = new HashMap<>();
-	private static final long CATCH_UP_COOLDOWN_MILLIS = 5_000;
-
 	private volatile Consumer<UUID> onShown = id -> {
 	};
 	private volatile Consumer<UUID> onApplied = id -> {
@@ -131,13 +121,15 @@ final class ProxyRelay {
 		relay.join(peer);
 	}
 
+	/** A player moved from one server of the network to another (see {@link Relay#switched}). */
+	synchronized void switched(UUID id) {
+		relay.switched(id);
+	}
+
 	/** A player left the proxy (not just one server of it). */
 	synchronized void leave(UUID id) {
-		looks.remove(id);
 		hidden.remove(id);
 		checking.remove(id);
-		greeted.remove(id);
-		caughtUp.remove(id);
 		relay.leave(id);
 	}
 
@@ -208,29 +200,12 @@ final class ProxyRelay {
 	}
 
 	private synchronized Route fromClientLocked(Relay.Peer from, Frames.Message message, byte[] data, long now) {
-		boolean again = message instanceof Frames.Hello && !greeted.add(from.id());
 		Relay.Result result = relay.handle(from, data, now);
-		if (result == Relay.Result.RATE_LIMITED && message instanceof Frames.Share share) {
-			looks.put(from.id(), Frames.remote(from.id(), share.look())); // the relay sends it later, see tick
-		}
 		if (result != Relay.Result.OK) {
 			return result == Relay.Result.RATE_LIMITED ? Route.HANDLED : Route.DROPPED;
 		}
 		if (message instanceof Frames.Applied) {
 			return Route.HANDLED; // the relay's listener has had the backend sent a canonical APPLIED
-		}
-		switch (message) {
-			case Frames.Share share -> looks.put(from.id(), Frames.remote(from.id(), share.look()));
-			case Frames.Stop ignored -> looks.remove(from.id());
-			default -> {
-			}
-		}
-		if (again) {
-			Long last = caughtUp.get(from.id());
-			if (last == null || now - last >= CATCH_UP_COOLDOWN_MILLIS) {
-				caughtUp.put(from.id(), now);
-				catchUp(from);
-			}
 		}
 		return Route.HANDLED;
 	}
@@ -263,7 +238,6 @@ final class ProxyRelay {
 	/** Admin: this player's look is not shared until {@link #show}. */
 	synchronized void hide(UUID id) {
 		hidden.add(id);
-		looks.remove(id);
 		relay.hide(id);
 	}
 
@@ -276,19 +250,5 @@ final class ProxyRelay {
 	/** For tests: how many players currently share a look. */
 	synchronized int sharing() {
 		return relay.sharing();
-	}
-
-	/** The player is on another server now and may have forgotten what the others wear: tell them again. */
-	private void catchUp(Relay.Peer to) {
-		for (Map.Entry<UUID, byte[]> look : looks.entrySet()) {
-			if (look.getKey().equals(to.id())) {
-				continue;
-			}
-			try {
-				to.send(look.getValue());
-			} catch (RuntimeException ignored) {
-				// A connection that is closing: the player gets everything again when they come back.
-			}
-		}
 	}
 }

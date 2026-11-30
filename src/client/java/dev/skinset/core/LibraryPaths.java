@@ -11,7 +11,14 @@ public final class LibraryPaths {
 	/** Look and cape ids are UUIDs: anything else in an index could point a picture's path outside its folder. */
 	private static final java.util.regex.Pattern ID = java.util.regex.Pattern.compile("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
 
+	/** Invisible format characters (bidi overrides and the like), except the joiners (U+200C, U+200D) that emoji and some scripts need. */
+	private static final java.util.regex.Pattern FORMAT = java.util.regex.Pattern.compile("[\\p{Cf}&&[^\\x{200C}\\x{200D}]]");
+
 	private LibraryPaths() {
+	}
+
+	static String stripFormat(String text) {
+		return FORMAT.matcher(text).replaceAll("");
 	}
 
 	/** Is this a safe id for a picture file name (a lower-case UUID)? */
@@ -41,6 +48,26 @@ public final class LibraryPaths {
 		return Path.of(home, ".local", "share", "SkinSet");
 	}
 
+	/**
+	 * Moves the keys of {@code wanted} that are in {@code order} so that each stands right after the one before it; the
+	 * first stays where it is. True when something moved.
+	 */
+	static boolean arrange(List<String> order, List<String> wanted) {
+		List<String> present = new ArrayList<>(new java.util.LinkedHashSet<>(wanted));
+		present.retainAll(new java.util.HashSet<>(order));
+		boolean moved = false;
+		for (int i = 1; i < present.size(); i++) {
+			String before = present.get(i - 1);
+			String key = present.get(i);
+			if (order.indexOf(key) != order.indexOf(before) + 1) {
+				order.remove(key);
+				order.add(order.indexOf(before) + 1, key);
+				moved = true;
+			}
+		}
+		return moved;
+	}
+
 	/** Tidies a typed path: names trimmed, empty ones dropped, each at most 32 characters, at most 6 levels. Null when nothing is left. */
 	public static String cleanPath(String text) {
 		if (text == null) {
@@ -48,7 +75,7 @@ public final class LibraryPaths {
 		}
 		List<String> parts = new ArrayList<>();
 		for (String raw : text.split("/")) {
-			String n = raw.trim();
+			String n = stripFormat(raw).trim();
 			if (!n.isEmpty() && parts.size() < MAX_DEPTH) {
 				parts.add(n.length() > MAX_NAME ? n.substring(0, MAX_NAME) : n);
 			}

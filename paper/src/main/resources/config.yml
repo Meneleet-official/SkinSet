@@ -12,7 +12,7 @@ min-interval-seconds: 3
 # skin to everyone (also players without the mod), without waiting for them to rejoin.
 # Players with the mod see the new skin at once anyway. Players without it see it as soon as Mojang hands out the new
 # profile: Mojang keeps its answer for about a minute, so usually within a few seconds to a little over a minute. The
-# server asks at most about a dozen times over three and a half minutes per change, and only when the player's own
+# server asks at most 11 times over about 140 seconds per change, and only when the player's own
 # SkinSet client says it applied a skin (see applied-cooldown-seconds); this works even with share-looks off.
 # A SkinSet client also sends the signed skin it got from Mojang straight away; the server checks Mojang's signature and
 # that it belongs to that player, and then shows it at once without asking Mojang at all (asking stays as the fallback).

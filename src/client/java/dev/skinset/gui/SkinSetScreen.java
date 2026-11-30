@@ -1,8 +1,12 @@
 package dev.skinset.gui;
 
 import dev.skinset.client.AppearanceService;
+import dev.skinset.client.Audience;
+import dev.skinset.client.LibraryTransfer;
 import dev.skinset.client.LocalAppearance;
+import dev.skinset.core.LibraryBackup;
 import dev.skinset.core.PresetStore;
+import dev.skinset.core.SafeFiles;
 import dev.skinset.core.Settings;
 import dev.skinset.core.SkinException;
 import dev.skinset.core.SkinPreset;
@@ -35,6 +39,9 @@ public final class SkinSetScreen extends Screen {
 	private static final int MARGIN = 12;
 	private static final int ROW = 24;
 	private static final long UNDO_MS = 10_000;
+	/** SDL scancodes of the two "context menu" keys; InputConstants names neither. */
+	private static final int SCANCODE_APPLICATION = 101;
+	private static final int SCANCODE_MENU = 118;
 
 	/** The last deleted skin, kept in memory so Delete can be undone. */
 	private record Deleted(SkinPreset preset, byte[] png, int index, long at) {
@@ -52,6 +59,8 @@ public final class SkinSetScreen extends Screen {
 	private SkinGrid grid;
 	private EditBox search;
 	private LookPreview preview;
+	/** The most spare room left between the status block and the name on a tall stage. */
+	private static final int STAGE_GAP = 16;
 	/** What just happened, as small icon plates (see Toast). */
 	private final Toast toasts = new Toast();
 	/** When Wear was pressed: the mannequin flashes and the button shows a tick for a moment. */
@@ -71,6 +80,14 @@ public final class SkinSetScreen extends Screen {
 	private int statusTop;
 	private int toastY;
 	private int jobs;
+	/** Who will see the selected look when Wear is pressed (see {@link Audience}), or null when there is nothing to say. */
+	private String audienceKey;
+	/** Where the caption saying that was drawn (x0, y0, x1, y1), or null when it is not shown. */
+	private int[] audienceRect;
+	/** A library restore was running at the last tick. */
+	private boolean restoring;
+	/** How far the restore started here has come, or null. */
+	private Component restoreProgress;
 
 	/** What to open on top of the gallery straight away (used by the keyboard shortcuts). */
 	public enum Start { NONE, EDIT_ACTIVE, CATALOG, IMPORT }
@@ -116,7 +133,7 @@ public final class SkinSetScreen extends Screen {
 
 		// Bottom bar: Add always in reach (the "+" card is at the end of the grid), a short how-to, every key behind "?", Done.
 		Button done = Chrome.button("gui.done", b -> onClose(), this::addRenderableWidget);
-		Button add = Chrome.button("skinset.add.short", Ui.Style.PRIMARY,
+		Button add = Chrome.button("skinset.import.short", Ui.Style.PRIMARY,
 				b -> openChild(new AddSkinScreen(SkinSetScreen.this, importer())), this::addRenderableWidget);
 		Chrome.footer(this, font, List.of(add), List.of(done), 20 + 4); // room for "?" left of Done
 		Button help = addRenderableWidget(Ui.button(Component.literal("?"), Ui.Style.ACTION, b -> openHelp()));
@@ -143,13 +160,20 @@ public final class SkinSetScreen extends Screen {
 		boolean smallOnStage = tight && !smallInRow;
 		int previewHeight = Math.max(60, Math.min(Chrome.PREVIEW_MAX, dockTop - 15 - top - 8 - statusBlock - 4));
 		previewHeight = Math.min(previewHeight, (leftWidth - 2 * Chrome.PAD) * 4 / 3); // never wider than the stage
+		// Where the small buttons stand in the corner of the stage, the mannequin takes what is left of them (off centre), so it
+		// stays clear of them without giving up height for an equally wide strip on the other side.
+		int previewRoom = leftWidth - Chrome.PAD - (12 + 20 + 2);
 		if (smallOnStage) {
-			previewHeight = Math.min(previewHeight, (leftWidth - 2 * (12 + 20 + 4)) * 4 / 3); // clear of the small buttons
+			previewHeight = Math.min(previewHeight, previewRoom * 4 / 3);
 		}
 		int previewWidth = previewHeight * 3 / 4;
-		int blockTop = top + Math.max(8, (dockTop - 15 - top - statusBlock - previewHeight) / 2);
+		// Centred, but on a tall stage the mannequin stays near the dock: no more than STAGE_GAP of the spare room goes under it.
+		int spare = dockTop - 15 - top - statusBlock - previewHeight;
+		int blockTop = top + Math.max(8, spare - Math.min(spare / 2, STAGE_GAP));
+		// The line that says who will see the look stands above the mannequin, where there is room for it clear of the glow.
+		captionY = !tight && blockTop - 4 >= top + 4 + font.lineHeight ? top + 4 : -1;
 		preview = addRenderableWidget(new LookPreview(previewWidth, previewHeight, -35f, this::selectedLook).playful().followHead());
-		preview.setX((leftWidth - previewWidth) / 2);
+		preview.setX(smallOnStage ? Chrome.PAD + (previewRoom - previewWidth) / 2 : (leftWidth - previewWidth) / 2);
 		preview.setY(blockTop);
 		nameY = dockTop - 14;
 		int rowY = dockTop;
@@ -188,7 +212,8 @@ public final class SkinSetScreen extends Screen {
 			wheelBtn.setPosition(leftWidth - 12 - 20, top + 8 + 24);
 		}
 		statusTop = blockTop + previewHeight + 3;
-		toastY = tight ? nameY - 17 : statusTop - 16; // on the foot of the stage: never over the dock line or the tags
+		// On the foot of the stage: never over the dock line (drawn at dockTop - 19) or the tags.
+		toastY = tight ? dockTop - 19 - Toast.ROW - 2 : statusTop - 16;
 
 		// Library: just the cards.
 		int panelX = leftWidth + Chrome.PAD;
@@ -206,6 +231,16 @@ public final class SkinSetScreen extends Screen {
 			@Override
 			public void edit(SkinPreset p) {
 				openEditor(p, false);
+			}
+
+			@Override
+			public void cardMenu(SkinPreset p, int x, int y) {
+				List<ContextMenu.Item> items = cardItems(p);
+				if (grid.menuFromKeys()) {
+					menu.openFromKeys(SkinSetScreen.this, font, x, y, items);
+				} else {
+					menu.open(SkinSetScreen.this, font, x, y, items);
+				}
 			}
 
 			@Override
@@ -384,6 +419,46 @@ public final class SkinSetScreen extends Screen {
 	private int gridTop;
 	private int gridBottom;
 
+	/** The menu of a look; on one of several marked looks, what can be done with all of them. */
+	private List<ContextMenu.Item> cardItems(SkinPreset p) {
+		List<ContextMenu.Item> items = new ArrayList<>();
+		if (marked.contains(p) && marked.size() >= 2) {
+			List<SkinPreset> looks = new ArrayList<>(marked);
+			boolean star = looks.stream().anyMatch(l -> !l.favorite); // the same rule as toggleFavorite
+			items.add(new ContextMenu.Item(Component.translatable(star ? "skinset.menu.favorite_many" : "skinset.menu.unfavorite_many", looks.size()),
+					() -> toggleFavorite(looks)));
+			items.add(new ContextMenu.Item(Component.translatable("skinset.pack.from_marked", looks.size()), () -> makePack(looks, null, null)));
+			items.add(new ContextMenu.Item(Component.translatable("skinset.menu.delete_many", looks.size()), this::confirmDeleteMarked));
+			return items;
+		}
+		if (p != appliedLook() || AppearanceService.stale(p)) {
+			items.add(new ContextMenu.Item(Component.translatable("skinset.apply"), () -> applyPreset(p)));
+		}
+		items.add(new ContextMenu.Item(Component.translatable("skinset.edit"), () -> openEditor(p, false)));
+		items.add(new ContextMenu.Item(Component.translatable(p.favorite ? "skinset.favorite.remove" : "skinset.favorite.add"),
+				() -> toggleFavorite(List.of(p))));
+		boolean onWheel = dev.skinset.core.Wheel.slotOf(settings, store.all(), p) >= 0;
+		items.add(new ContextMenu.Item(Component.translatable(onWheel ? "skinset.wheel.take" : "skinset.wheel.put"), () -> toggleWheel(p)));
+		items.add(new ContextMenu.Item(Component.translatable("skinset.duplicate"), () -> duplicate(p)));
+		items.add(new ContextMenu.Item(Component.translatable("skinset.menu.save_png"), () -> savePng(p)));
+		items.add(new ContextMenu.Item(Component.translatable("skinset.menu.delete"), () -> confirmDelete(p, this)));
+		return items;
+	}
+
+	/** Writes the look's picture to a file the player picks. */
+	private void savePng(SkinPreset p) {
+		String name = p.name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").strip();
+		FilePicker.pickSave((name.isEmpty() ? "skin" : name) + ".png", "PNG", "png", target -> {
+			if (target == null) {
+				return;
+			}
+			run(() -> {
+				SafeFiles.writeBytes(target, store.read(p));
+				return target.getFileName().toString();
+			}, file -> toast(Toast.Kind.OK, Icon.CHECK, Component.translatable("skinset.menu.png_saved", file), null));
+		});
+	}
+
 	/** The menu of a folder card: open it, rename it, delete it. */
 	private void openFolderMenu(String folder, int x, int y) {
 		List<ContextMenu.Item> items = new ArrayList<>();
@@ -425,6 +500,8 @@ public final class SkinSetScreen extends Screen {
 	private boolean smallInRow = true;
 	private int nameY;
 	private int dockTop;
+	/** The top of the audience caption, or -1 when the stage has no room for it. */
+	private int captionY = -1;
 	/** A small screen: see init. */
 	private boolean tight;
 	private int hintLeft;
@@ -469,7 +546,8 @@ public final class SkinSetScreen extends Screen {
 			Ui.centered(g, font, Component.literal(selected.name), centerX, nameY, textWidth, Ui.TEXT); // the star and the wheel buttons are on the mannequin now
 		}
 		// What happened is shown by icon plates (see Toast); what is still going on is pinned for as long as it is true.
-		Component howTo = marked.isEmpty() ? Component.translatable("skinset.hint.short") : Component.translatable("skinset.hint.marked", marked.size());
+		Component howTo = marked.isEmpty() ? Component.translatable("skinset.hint.cards")
+				: leadingParts(Component.translatable("skinset.hint.marked", marked.size()), hintRight - hintLeft);
 		if (store.writeFailed()) {
 			toasts.pin(Toast.Kind.ERROR, Icon.CROSS, Component.translatable("skinset.toast.not_saved"), Component.translatable("skinset.error.save"));
 		}
@@ -479,13 +557,28 @@ public final class SkinSetScreen extends Screen {
 		if (jobs > 0) {
 			toasts.pin(Toast.Kind.INFO, Icon.RECENT, Component.translatable("skinset.add.loading"), null);
 		}
+		if (LibraryTransfer.busy()) {
+			toasts.pin(Toast.Kind.INFO, Icon.RECENT, restoreProgress != null ? restoreProgress : Component.translatable("skinset.backup.working"), null);
+		}
 		if (!tight && selected != null) {
 			// Right above the dock's top line (at nameY - 5) with a pixel of air, not sitting on it; runs when they do not fit.
 			TagChips.drawTicker(g, font, selected.tags, centerX, nameY - 6, leftWidth - 16, mouseX, mouseY); // as wide as the dock under it
 		} else {
 			TagChips.clearHits();
 		}
-		Chrome.hint(g, font, this, howTo, hintLeft, hintRight);
+		// Until a first look has been worn, how to wear one: a plate over the mannequin, or the footer line on a narrow stage.
+		boolean coach = !settings.coachDone && !store.all().isEmpty() && store.all().stream().allMatch(p -> p.lastWorn == 0);
+		Component coachText = Component.translatable("skinset.coach");
+		boolean coachFits = font.width(coachText) <= textWidth - Icon.MORE.w - 16; // the room a plate has for its words
+		if (coach && coachFits && !toasts.active()) {
+			toasts.pin(Toast.Kind.INFO, Icon.MORE, coachText, null);
+		}
+		if (coach && !coachFits && marked.isEmpty()) {
+			Chrome.hint(g, font, this, coachText, hintLeft, hintRight, Ui.accent() | 0xFF000000);
+		} else {
+			Chrome.hint(g, font, this, howTo, hintLeft, hintRight);
+		}
+		drawAudience(g);
 		drawPulse(g);
 		toasts.render(g, font, mouseX, mouseY, centerX, toastY, textWidth);
 		int emptyY = grid.getY() + grid.getHeight() / 2 - 10;
@@ -671,6 +764,11 @@ public final class SkinSetScreen extends Screen {
 		if (!deleted.isEmpty() && System.currentTimeMillis() - deleted.get(0).at > UNDO_MS) {
 			deleted.clear();
 		}
+		if (restoring && !LibraryTransfer.busy()) {
+			restoreProgress = null;
+			showRestored(); // started on another tab, or dropped here: the cards it brought show now
+		}
+		restoring = LibraryTransfer.busy();
 		marked.removeIf(p -> store.byId(p.id) == null);
 		watchSync();
 		refreshButtons();
@@ -700,6 +798,11 @@ public final class SkinSetScreen extends Screen {
 				setFocused(null);
 				return true;
 			}
+		}
+		// The two context menu keys and Shift+F10 open the menu of the selected look (key() is an SDL scancode).
+		if (!typing && (event.key() == SCANCODE_APPLICATION || event.key() == SCANCODE_MENU
+				|| event.key() == com.mojang.blaze3d.platform.InputConstants.KEY_F10 && event.hasShiftDown()) && grid.openMenuForSelected()) {
+			return true;
 		}
 		if (!typing && event.isPaste()) {
 			importClipboard();
@@ -768,7 +871,14 @@ public final class SkinSetScreen extends Screen {
 	public void onFilesDrop(List<Path> files) {
 		for (Path file : files) {
 			if (file.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) {
-				importPack(file);
+				// Telling a backup from a skin pack opens the zip: not on the render thread.
+				run(() -> LibraryBackup.isBackup(file), backup -> {
+					if (backup) {
+						SettingsScreen.restore(file, this, this::openChild, this::restoreSaid);
+					} else {
+						importPack(file);
+					}
+				});
 				continue;
 			}
 			run(() -> SkinSources.fromFile(file), f -> added(store.add(f.name(), f.model(), f.png())));
@@ -851,15 +961,24 @@ public final class SkinSetScreen extends Screen {
 		apply.active = has && (!worn || stale);
 		Component applyLabel = Component.translatable(worn && !stale ? "skinset.worn" : "skinset.apply");
 		if (worn && !stale && font.width(applyLabel) > apply.getWidth() - 12) {
-			applyLabel = Component.literal("✔"); // a long translation must not end in "..." on the one button that says what is worn
+			// A long translation must not end in "..." on the one button that says what is worn: the shorter word, else a tick.
+			applyLabel = Component.translatable("skinset.toast.worn_short");
+			if (font.width(applyLabel) > apply.getWidth() - 12) {
+				applyLabel = Component.literal("✔");
+			}
 		}
 		boolean flash = pulseAt != 0 && System.currentTimeMillis() - pulseAt < 1200;
 		if (flash) {
 			applyLabel = Component.translatable("skinset.toast.worn_short"); // a tick for a moment: it worked
 		}
 		apply.setMessage(applyLabel);
+		audienceKey = Audience.current();
+		boolean says = apply.active && audienceKey != null;
+		apply.setTooltip(says ? net.minecraft.client.gui.components.Tooltip.create(
+				Component.translatable("skinset.audience.tooltip", Component.translatable(audienceKey))) : null);
 		if (apply instanceof Ui.FlatButton flat) {
 			flat.setIcon(flash ? Icon.CHECK : null, 0xFF8FE07A);
+			flat.setBadge(says ? Icon.EYE : null, says ? audienceColor(audienceKey) : 0);
 		}
 		edit.active = has;
 		// In the row of Wear and Edit they only give way to what stands there while tight; in the row below, to the delete/undo buttons.
@@ -886,6 +1005,25 @@ public final class SkinSetScreen extends Screen {
 		boolean second = bulk || undo.visible;
 		apply.visible = !(tight && second); // when tight, those buttons stand where Wear and Edit stand
 		edit.visible = apply.visible;
+	}
+
+	private static int audienceColor(String key) {
+		return switch (key) {
+			case "skinset.audience.everyone_soon", "skinset.audience.everyone_wait" -> 0xFF8FE07A;
+			case "skinset.audience.only_you", "skinset.audience.single" -> Ui.MUTED;
+			default -> Ui.WARN;
+		};
+	}
+
+	/** One line at the top of the stage: who will see the look. */
+	private void drawAudience(GuiGraphicsExtractor g) {
+		audienceRect = null;
+		if (audienceKey == null || captionY < 0) {
+			return;
+		}
+		int w = leftWidth - 2 * 12;
+		Ui.text(g, font, Component.translatable(audienceKey), 12, captionY, w, audienceColor(audienceKey));
+		audienceRect = new int[] { 12, captionY, 12 + w, captionY + font.lineHeight };
 	}
 
 	/** The path on its own row (a narrow window) pushes the cards down while it shows. */
@@ -1038,6 +1176,28 @@ public final class SkinSetScreen extends Screen {
 				: Component.translatable("skinset.restored_many", back.size()), null);
 	}
 
+	/** What a restore of a dropped backup has to say, as a plate. */
+	private void restoreSaid(Toast.Kind kind, Component text) {
+		if (kind == Toast.Kind.INFO && LibraryTransfer.busy()) {
+			restoreProgress = text; // changes every tick: a pinned plate (see drawContent), not one sliding in again and again
+			return;
+		}
+		if (!text.getString().isEmpty()) {
+			Icon icon = kind == Toast.Kind.OK ? Icon.CHECK : kind == Toast.Kind.ERROR ? Icon.CROSS : Icon.RECENT;
+			toast(kind, icon, text, text);
+		}
+		if (kind != Toast.Kind.INFO && minecraft.gui.screen() == this) {
+			showRestored(); // a restore that ended, perhaps before the next tick
+		}
+	}
+
+	private void showRestored() {
+		grid.refilter();
+		if (selected == null && !store.all().isEmpty()) {
+			select(store.all().get(0));
+		}
+	}
+
 	/** A skin pack (zip) dropped on the window: its skins join the library, in a folder named like the pack. */
 	private void importPack(Path zip) {
 		run(() -> {
@@ -1164,6 +1324,10 @@ public final class SkinSetScreen extends Screen {
 		}
 		select(p);
 		AppearanceService.apply(p);
+		if (!settings.coachDone) {
+			settings.coachDone = true;
+			settings.save();
+		}
 		pulseAt = System.currentTimeMillis();
 		toast(Toast.Kind.OK, Icon.CHECK, Component.translatable("skinset.toast.worn", p.name), null);
 		if (grid.view() == SkinGrid.View.RECENT) {
@@ -1230,6 +1394,16 @@ public final class SkinSetScreen extends Screen {
 			case "skinset.status.local_only" -> toast(Toast.Kind.ERROR, Icon.CROSS, Component.translatable("skinset.toast.not_synced"), status);
 			default -> { }
 		}
+	}
+
+	/** As many of the " · " parts of a footer hint as fit on one line: the last keys are in the help as well. */
+	private Component leadingParts(Component hint, int room) {
+		String text = hint.getString();
+		int cut;
+		while (font.width(text) > room && (cut = text.lastIndexOf(" · ")) > 0) {
+			text = text.substring(0, cut);
+		}
+		return Component.literal(text);
 	}
 
 	/** A short accent glow around the mannequin right after Wear. */

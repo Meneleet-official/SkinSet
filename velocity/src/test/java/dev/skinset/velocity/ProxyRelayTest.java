@@ -77,6 +77,16 @@ class ProxyRelayTest {
 	}
 
 	@Test
+	void afterAServerSwitchAHelloGetsTheLooksAgainAfterFiveSeconds() throws Exception {
+		bothJoinAndSayHello();
+		relay.fromClient(alice, Frames.share(look(0xFF112233)), 1_000);
+		bob.got.clear();
+		relay.switched(bob.id);
+		relay.fromClient(bob, Frames.hello(), 5_000);
+		assertEquals(1, bob.messages().stream().filter(Frames.Remote.class::isInstance).count());
+	}
+
+	@Test
 	void appliedGoesOnToTheBackendAsANewCanonicalFrameNotTheClientsBytes() {
 		List<UUID> asked = new ArrayList<>();
 		relay.onApplied(asked::add);
@@ -272,7 +282,7 @@ class ProxyRelayTest {
 		bob.got.clear();
 		alice.got.clear();
 
-		relay.fromClient(bob, Frames.hello(), 5000); // bob moved to another server
+		relay.fromClient(bob, Frames.hello(), 10_000); // bob moved to another server
 		assertEquals(2, bob.got.size());
 		assertInstanceOf(Frames.Caps.class, bob.messages().get(0));
 		Frames.Remote remote = assertInstanceOf(Frames.Remote.class, bob.messages().get(1));
@@ -306,7 +316,7 @@ class ProxyRelayTest {
 		relay.leave(carol.id);
 		bob.got.clear();
 
-		relay.fromClient(bob, Frames.hello(), 5000);
+		relay.fromClient(bob, Frames.hello(), 10_000);
 		assertEquals(1, bob.got.size()); // only the CAPS
 		assertInstanceOf(Frames.Caps.class, bob.messages().get(0));
 		assertEquals(0, relay.sharing());

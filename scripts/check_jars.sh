@@ -42,17 +42,19 @@ velocity=$(jar_of velocity/build/libs velocity) || err "velocity jar for $versio
 neoforge=$(jar_of neoforge/build/libs neoforge) || err "neoforge jar for $version not found in neoforge/build/libs"
 
 [ -n "${fabric:-}" ] && check fabric "$fabric" fabric.mod.json \
-  fabric.mod.json skinset.client.mixins.json \
+  fabric.mod.json skinset.mixins.json skinset.client.mixins.json skinset.client.refresh.mixins.json \
   dev/skinset/protocol/Frames.class dev/skinset/refresh/RefreshService.class LICENSE_skinset \
   -- dev/skinset/gametest
 [ -n "${paper:-}" ] && check paper "$paper" plugin.yml \
   plugin.yml dev/skinset/protocol/Frames.class dev/skinset/refresh/RefreshService.class \
   -- net/minecraft dev/skinset/client
 [ -n "${velocity:-}" ] && check velocity "$velocity" velocity-plugin.json \
-  velocity-plugin.json dev/skinset/protocol/Frames.class \
-  -- dev/skinset/client
+  velocity-plugin.json config.properties dev/skinset/protocol/Frames.class dev/skinset/refresh/RefreshService.class \
+  -- dev/skinset/client net/minecraft
 [ -n "${neoforge:-}" ] && check neoforge "$neoforge" META-INF/neoforge.mods.toml \
-  META-INF/neoforge.mods.toml skinset.client.mixins.json skinset.neoforge.mixins.json
+  META-INF/neoforge.mods.toml skinset.mixins.json skinset.client.mixins.json skinset.client.refresh.mixins.json skinset.neoforge.mixins.json \
+  assets/skinset/icon.png dev/skinset/refresh/RefreshService.class dev/skinset/refresh/RefreshJobs.class \
+  -- fabric.mod.json
 
 if [ "$fail" -ne 0 ]; then echo "check_jars: FAILED"; exit 1; fi
 echo "check_jars: OK ($version)"

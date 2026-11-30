@@ -29,6 +29,17 @@ A clean in-game skin manager for Minecraft 26.3. No accounts, ads or telemetry.
 
 None of this has been run on a live server yet; the list of what is not verified is in [docs/SPEC.md](docs/SPEC.md).
 
+The settings screen opens from the config button of Mod Menu (Fabric) or from the config button in the NeoForge mod list.
+Right click on a look opens its menu (wear, edit, favourite, quick-switch wheel, duplicate, save PNG, delete); the Menu key
+and Shift+F10 do the same for the selected look.
+
+## Library backup
+
+Settings, section Backup: **Export library…** writes the whole library to one zip (`skinset-library.json`, `skins/` and
+`capes/`), with the looks, folders, tags, favourites and capes. **Restore from file…**, or dropping the zip on the SkinSet
+window, adds what is missing; nothing is deleted or replaced. The zip holds no keys, settings or account state. A restore
+puts the saved order back only inside the folders it creates. Details: [docs/SPEC.md](docs/SPEC.md).
+
 ## How the seamless refresh works
 
 After you put on a look, the client uploads the skin to your Mojang account and tells the server (`APPLIED`, no data).
@@ -39,7 +50,7 @@ the server polls Mojang itself on a faster schedule as a fallback. Your own clie
 your own player shows the new skin too. You stay connected the whole time. The server tells your client what it can do
 (`CAPS`) and how it ended (`REFRESH`), and SkinSet shows that as a toast. Limits: at most one request to Mojang per second
 per server, at least 10 seconds between signed applies, and a cooldown between applies of `applied-cooldown-seconds`
-(4 seconds by default, set in the Paper, Velocity and Fabric configs; the first change is instant). Mojang itself keeps
+(4 seconds by default; the key is `applied-cooldown-seconds` in the Paper and Velocity configs, and `appliedCooldownSeconds` in `skinset-server.json` for Fabric and NeoForge; the first change is instant). Mojang itself keeps
 its answer for about a minute. If Mojang does not hand out the new skin in time ("gave up"), players without the mod see
 it after your next rejoin. This is implemented but not yet verified on a live server.
 

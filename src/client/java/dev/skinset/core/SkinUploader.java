@@ -2,6 +2,7 @@ package dev.skinset.core;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -23,8 +24,12 @@ public final class SkinUploader {
 		return left <= 0 ? 0 : (int) ((left + 999) / 1000);
 	}
 
-	/** Blocking. Call off the render thread. */
-	public static void upload(String accessToken, boolean slim, byte[] png) throws SkinException {
+	/**
+	 * Blocking. Call off the render thread.
+	 *
+	 * @return the look the account has now, or null when Mojang's answer does not tell (the upload still succeeded)
+	 */
+	public static ExpectedLook upload(String accessToken, boolean slim, byte[] png) throws SkinException {
 		if (secondsLeft() > 0) {
 			throw new SkinException("skinset.error.cooldown");
 		}
@@ -40,19 +45,25 @@ public final class SkinUploader {
 					.header("Content-Type", "multipart/form-data; boundary=" + boundary)
 					.POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
 					.build();
-			HttpResponse<Void> response = Net.HTTP.send(req, HttpResponse.BodyHandlers.discarding());
+			HttpResponse<InputStream> response = Net.HTTP.send(req, HttpResponse.BodyHandlers.ofInputStream());
 			int code = response.statusCode();
 			// Any answer from Mojang counts against the cooldown, including rejections; only network failures are exempt.
 			lastUpload = System.currentTimeMillis();
+			if (code / 100 == 2) {
+				return ExpectedLook.read(response.body());
+			}
+			try {
+				response.body().close();
+			} catch (IOException e) {
+				Log.LOG.debug("Could not close an answer: {}", e.getClass().getSimpleName()); // the status still counts
+			}
 			if (code == 429) {
 				throw SkinException.rateLimited(response.headers());
 			}
 			if (code == 401 || code == 403) {
 				throw new SkinException("skinset.error.auth");
 			}
-			if (code / 100 != 2) {
-				throw new SkinException("skinset.error.upload");
-			}
+			throw new SkinException("skinset.error.upload");
 		} catch (IOException e) {
 			throw new SkinException("skinset.error.network", e);
 		} catch (InterruptedException e) {

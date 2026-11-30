@@ -736,7 +736,9 @@ public final class QuickSwitchScreen extends Screen {
 					figure.draw(g, tex, p.slim(), x, pkCw, y + 3, y + pkCh - 14, lit);
 				}
 				if (p.favorite) {
-					Icon.STAR.draw(g, x + pkCw - 3 - Icon.STAR.w, y + 3, Ui.accent() | 0xFF000000);
+					// On the worn card the green check has the corner (see CardGrid.drawStates): the star stands left of it.
+					int right = p == worn && pkCw >= 40 ? 14 : 3;
+					Icon.STAR.draw(g, x + pkCw - right - Icon.STAR.w, y + 3, Ui.accent() | 0xFF000000);
 				}
 				Ui.centered(g, font, Component.literal(p.name), x + pkCw / 2, y + pkCh - 12, pkCw - 4, CardGrid.nameColor(p == worn, lit, false, lit));
 			}

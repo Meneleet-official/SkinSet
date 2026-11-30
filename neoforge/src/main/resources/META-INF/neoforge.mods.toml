@@ -9,6 +9,8 @@ version = "${version}"
 displayName = "SkinSet"
 displayURL = "https://github.com/Meneleet-official/SkinSet"
 logoFile = "assets/skinset/icon.png"
+logoBlur = false
+iconFile = "assets/skinset/icon.png"
 authors = "meneleet, macronux"
 description = '''
 A clean, in-game skin manager. No accounts, no ads, no telemetry.

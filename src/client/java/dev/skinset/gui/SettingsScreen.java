@@ -1,13 +1,21 @@
 package dev.skinset.gui;
 
+import dev.skinset.client.LibraryTransfer;
 import dev.skinset.client.OwnedCapes;
 import dev.skinset.client.SessionCheck;
 import dev.skinset.core.PresetStore;
 import dev.skinset.core.Settings;
 import net.minecraft.ChatFormatting;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.layouts.LinearLayout;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /** How the mod works: the library, the Minecraft session, and every outside service it may talk to. */
 public final class SettingsScreen extends OptionsScreen {
@@ -22,10 +30,12 @@ public final class SettingsScreen extends OptionsScreen {
 
 		// How the mod looks: its colour, the card size, the previews on the game's menus.
 		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.section.look")));
-		LinearLayout colours = column.addChild(LinearLayout.horizontal().spacing(6));
+		// The hex box stands beside the swatches while all of them fit there, otherwise on a row of its own.
 		int hexW = 70;
-		colours.addChild(new Ui.AccentPicker(fullW - hexW - 6));
-		Ui.FlatEditBox hex = colours.addChild(new Ui.FlatEditBox(font, hexW, 18, Component.translatable("skinset.opt.accent")));
+		boolean beside = fullW - hexW - 6 >= Ui.AccentPicker.ONE_ROW;
+		LinearLayout colours = column.addChild(beside ? LinearLayout.horizontal().spacing(6) : LinearLayout.vertical().spacing(4));
+		colours.addChild(new Ui.AccentPicker(beside ? fullW - hexW - 6 : fullW));
+		Ui.FlatEditBox hex = colours.addChild(new Ui.FlatEditBox(font, beside ? hexW : fullW, 18, Component.translatable("skinset.opt.accent")));
 		hex.setMaxLength(7);
 		hex.setHint(Component.literal("#RRGGBB").withStyle(ChatFormatting.DARK_GRAY));
 		if (s.accent != null && s.accent.startsWith("#")) {
@@ -77,6 +87,16 @@ public final class SettingsScreen extends OptionsScreen {
 			status = Component.translatable("skinset.reloaded", store.all().size());
 		}));
 		reload.setWidth(half);
+
+		// The whole library as one file, to keep or to take to another computer; restoring only adds.
+		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.section.backup")));
+		LinearLayout backup = column.addChild(LinearLayout.horizontal().spacing(4));
+		Ui.FlatButton export = backup.addChild(Ui.button(Component.translatable("skinset.backup.export"), Ui.Style.ACTION, btn -> exportBackup()));
+		export.setWidth(half);
+		Ui.FlatButton restore = backup.addChild(Ui.button(Component.translatable("skinset.backup.restore"), Ui.Style.ACTION, btn -> pickBackup()));
+		restore.setWidth(half);
+		column.addChild(new Ui.TextBlock(fullW, Ui.TextBlock.rows(font, Component.translatable("skinset.backup.hint"), fullW, 8),
+				() -> Component.translatable("skinset.backup.hint")));
 
 		// Servers with SkinSet: the worn look goes to them and other players' looks come back, at once.
 		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.section.servers")));
@@ -150,6 +170,108 @@ public final class SettingsScreen extends OptionsScreen {
 			status = Component.translatable("skinset.diagnostics.copied");
 		}));
 		diagnostics.setWidth(fullW);
+	}
+
+	private void exportBackup() {
+		if (LibraryTransfer.busy()) {
+			say(Toast.Kind.WARN, Component.translatable("skinset.backup.busy"));
+			return;
+		}
+		FilePicker.pickSave("skinset-backup-" + LocalDate.now() + ".zip", "ZIP", "zip", target -> {
+			if (target == null) {
+				return;
+			}
+			say(Toast.Kind.INFO, Component.translatable("skinset.backup.working"));
+			LibraryTransfer.export(target, result -> {
+				if (result.failure() != null) {
+					say(Toast.Kind.ERROR, failureText(result.failure()));
+					return;
+				}
+				Component saved = Component.translatable("skinset.backup.saved", result.written().looks(), result.written().capes());
+				say(Toast.Kind.OK, withSkipped(saved, result.written().skipped()));
+			});
+		});
+	}
+
+	private void pickBackup() {
+		FilePicker.pickOpen("ZIP", "zip", false, picked -> {
+			// The screen may have been left while the file window was open.
+			if (!picked.isEmpty() && minecraft.gui.screen() == this) {
+				restore(picked.get(0), this, minecraft::setScreenAndShow, this::say);
+			}
+		});
+	}
+
+	private void say(Toast.Kind kind, Component text) {
+		status = kind == Toast.Kind.ERROR ? text.copy().withStyle(ChatFormatting.RED) : text;
+	}
+
+	/**
+	 * Restores a backup: reads it, asks with the counts, then adds what it holds. Also used for a backup dropped on the
+	 * gallery.
+	 *
+	 * @param back   the screen that asked: the question is only put while it is still the one shown, and it comes back after it
+	 * @param open   opens the question over that screen
+	 * @param report what to say, and how it went
+	 */
+	static void restore(Path zip, Screen back, Consumer<Screen> open, BiConsumer<Toast.Kind, Component> report) {
+		if (LibraryTransfer.busy()) {
+			report.accept(Toast.Kind.WARN, Component.translatable("skinset.backup.busy"));
+			return;
+		}
+		report.accept(Toast.Kind.INFO, Component.translatable("skinset.backup.working"));
+		LibraryTransfer.read(zip, result -> {
+			if (result.failure() != null) {
+				report.accept(Toast.Kind.ERROR, failureText(result.failure()));
+				return;
+			}
+			Minecraft mc = Minecraft.getInstance();
+			if (mc.gui.screen() != back) {
+				report.accept(Toast.Kind.INFO, Component.empty()); // "working" is over, also for who comes back
+				return; // the player has moved on: no question pops up somewhere else
+			}
+			var plan = result.preview().plan();
+			// Looks that are here already still count: restoring joins their tags and stars.
+			if (plan.newLooks() == 0 && plan.duplicates() == 0 && plan.newCapes() == 0) {
+				report.accept(Toast.Kind.INFO, withSkipped(Component.translatable("skinset.backup.nothing"), plan.skipped()));
+				return;
+			}
+			open.accept(new ConfirmScreen(yes -> {
+				mc.setScreenAndShow(back);
+				if (!yes) {
+					report.accept(Toast.Kind.INFO, Component.empty());
+					return;
+				}
+				report.accept(Toast.Kind.INFO, Component.translatable("skinset.backup.working")); // before apply: it may answer at once
+				LibraryTransfer.apply(result.preview(),
+						(done, all) -> report.accept(Toast.Kind.INFO, Component.translatable("skinset.backup.progress", done, all)),
+						end -> report.accept(end.status() == LibraryTransfer.Status.DONE ? Toast.Kind.OK : Toast.Kind.ERROR, restoredText(end)));
+			}, Component.translatable("skinset.backup.confirm.title"),
+					Component.translatable("skinset.backup.confirm.text", plan.newLooks(), plan.duplicates(), plan.newCapes())));
+		});
+	}
+
+	private static Component restoredText(LibraryTransfer.Restored end) {
+		Component text = switch (end.status()) {
+			case DONE -> Component.translatable("skinset.backup.restored", end.added(), end.capes());
+			case BUSY -> Component.translatable("skinset.backup.busy");
+			case WRITE_FAILED -> Component.translatable("skinset.backup.blocked");
+			case LIBRARY_CHANGED -> Component.translatable("skinset.backup.changed");
+			case FAILED -> Component.translatable("skinset.backup.failed");
+		};
+		return withSkipped(text, end.skipped());
+	}
+
+	private static Component failureText(LibraryTransfer.Failure failure) {
+		return Component.translatable(switch (failure) {
+			case BAD -> "skinset.backup.bad";
+			case TOO_BIG -> "skinset.backup.too_big";
+			case IO -> "skinset.backup.io";
+		});
+	}
+
+	private static Component withSkipped(Component text, int skipped) {
+		return skipped == 0 ? text : text.copy().append(" ").append(Component.translatable("skinset.backup.skipped", skipped));
 	}
 
 	private static Component sizeName(int size) {

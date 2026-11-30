@@ -43,11 +43,20 @@ final class ContextMenu {
 
 	/** Opens the menu at a point, moved inwards when it would run off the screen. */
 	void open(Screen screen, Font font, int atX, int atY, List<Item> list) {
+		show(screen, font, atX, atY, list, -1);
+	}
+
+	/** Like {@link #open}, for a menu asked for with the keyboard: the keys start on the first row. */
+	void openFromKeys(Screen screen, Font font, int atX, int atY, List<Item> list) {
+		show(screen, font, atX, atY, list, 0);
+	}
+
+	private void show(Screen screen, Font font, int atX, int atY, List<Item> list, int first) {
 		if (list.isEmpty()) {
 			return;
 		}
 		items = list;
-		sel = -1;
+		sel = first;
 		int widest = 0;
 		for (Item item : list) {
 			widest = Math.max(widest, font.width(item.label()));
@@ -55,7 +64,8 @@ final class ContextMenu {
 		w = Math.min(screen.width - 8, widest + 20);
 		x = Math.max(4, Math.min(atX, screen.width - w - 4));
 		y = Math.max(4, Math.min(atY, screen.height - list.size() * ROW - 8));
-		Ui.say(Component.translatable("skinset.narration.menu", list.size()).append(". ").append(Component.translatable("skinset.narration.keys")));
+		var said = Component.translatable("skinset.narration.menu", list.size()).append(". ").append(Component.translatable("skinset.narration.keys"));
+		Ui.say(sel < 0 ? said : said.append(". ").append(narrate()));
 	}
 
 	/** The row the keys are on (-1 when none yet), for tests and screen readers. */

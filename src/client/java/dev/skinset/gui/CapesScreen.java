@@ -105,7 +105,8 @@ public final class CapesScreen extends Screen {
 		int inner = leftWidth - 2 * 12;
 		int half = (inner - 4) / 2;
 		buttonsY = dockTop;
-		statusY = tight ? dockTop - 30 - 16 : blockTop + previewHeight + 3; // never over the name or Wear and Delete
+		// Under the mannequin, or on its feet where there is no room: the plate ends above the dock line (dockTop - 30).
+		statusY = Math.min(blockTop + previewHeight + 3, dockTop - 30 - Toast.ROW - 2);
 		apply = Chrome.button("skinset.apply", Ui.Style.PRIMARY, b -> applySelected(), this::addRenderableWidget);
 		apply.setRectangle(half, 20, 12, buttonsY);
 		remove = Chrome.button("skinset.delete", Ui.Style.DANGER, b -> confirmRemove(), this::addRenderableWidget);
@@ -230,7 +231,8 @@ public final class CapesScreen extends Screen {
 		if (OwnedCapes.state() == OwnedCapes.State.LOADING) {
 			toasts.pin(Toast.Kind.INFO, Icon.RECENT, Component.translatable("skinset.add.loading"), null);
 		} else if (OwnedCapes.state() == OwnedCapes.State.FAILED) {
-			toasts.pin(Toast.Kind.ERROR, Icon.CROSS, OwnedCapes.error(), OwnedCapes.error());
+			// A short label that fits the narrow stage; the reason is read in full under the mouse.
+			toasts.pin(Toast.Kind.ERROR, Icon.CROSS, Component.translatable("skinset.cape.load_failed"), OwnedCapes.error());
 		}
 		toasts.render(g, font, mouseX, mouseY, centerX, y, textWidth);
 		Chrome.hint(g, font, this, Component.translatable("skinset.cape.hint"), hintLeft, hintRight);
@@ -611,6 +613,11 @@ public final class CapesScreen extends Screen {
 				g.outline(cx - 5 * scale, cy - 8 * scale, 10 * scale, 16 * scale, Ui.FAINT);
 				int k = Math.max(1, (scale + 1) / 2);
 				Icon.CROSS.draw(g, cx - Icon.CROSS.w * k / 2, cy - Icon.CROSS.h * k / 2, k, 0xFFFFFFFF);
+			}
+			if (isWorn && w >= 40) {
+				// The green check of drawStates again: the picture above may reach into its corner.
+				g.fill(x + w - 12, y + 3, x + w - 3, y + 12, 0xA0101312);
+				Icon.CHECK.draw(g, x + w - 11, y + 4, 0xFF8FE07A);
 			}
 			// One line sits where the skin names do; two lines sit higher, so they never reach the bar along the bottom.
 			int lines = Math.min(2, font.split(c.label(), w - 6).size());

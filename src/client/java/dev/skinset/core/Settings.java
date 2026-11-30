@@ -63,6 +63,9 @@ public final class Settings {
 	public int skinColumns;
 	public int capeColumns;
 
+	/** The first look has been worn, so the gallery no longer says how to wear one. */
+	public boolean coachDone;
+
 	/** The card size in use, whatever the file said. */
 	public int cardSize() {
 		return Math.max(0, Math.min(CardSizes.MAX, cardSize));

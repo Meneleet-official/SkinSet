@@ -125,11 +125,13 @@ final class LookEditorScreen extends Screen {
 
 		int panelX = leftWidth + Chrome.PAD;
 		int panelW = width - panelX - Chrome.PAD;
-		int fullW = Math.min(520, panelW - 14); // grows with the window, then stands in the middle of the panel
+		// The scroll area puts the column 10 pixels in from the panel's left edge; as much is left on the right for the scrollbar.
+		int columnW = panelW - 20;
+		int fullW = Math.min(520, columnW); // grows with the window, then stands in the middle of the panel
 		int colW = (fullW - 4) / 2;
 		LinearLayout column = LinearLayout.vertical().spacing(4);
 		column.defaultCellSetting().alignHorizontallyCenter();
-		column.addChild(net.minecraft.client.gui.layouts.SpacerElement.width(panelW - 14));
+		column.addChild(net.minecraft.client.gui.layouts.SpacerElement.width(columnW));
 
 		// What the look is first (name, arm model, cape), then how it is filed and the file it follows beside its layers.
 		// Two aligned columns when there is room.
@@ -175,22 +177,33 @@ final class LookEditorScreen extends Screen {
 		int sideW = nameW;
 		// The left column: three headings, two fields, the file line and its buttons, with the spacing between them.
 		int sideH = 3 * 16 + 2 * 18 + 2 * 20 + 6 * 2;
-		int dollH = wide ? sideH - 16 - 20 - 2 * 2 : 32 * 2 + 14 + 8; // beside the left column the panel ends where it does
-		int dollScale = Math.max(2, Math.min(3, (dollH - 14 - 6) / 32));
+		int dollH = wide ? sideH - 16 - 20 - 2 * 2 : 32 * 2 + 2 * 14; // beside the left column the panel ends where it does
+		int dollScale = Math.max(2, Math.min(3, (dollH - 2 * 14) / 32));
 		LinearLayout layersCol = LinearLayout.vertical().spacing(2);
 		layersCol.addChild(new Ui.Heading(layersW, Component.translatable("skinset.editor.layers")));
 		layersCol.addChild(new Ui.OptionRow(layersW, Component.translatable("skinset.editor.layers_manage"),
 				() -> Component.translatable(manageLayers ? "options.on" : "options.off"), () -> manageLayers,
 				() -> {
 					manageLayers = !manageLayers;
-					refresh();
+					showLayers();
+					scroll.arrangeElements(); // not built anew, so the focus, the scroll position and the mannequin's turn stay
 				}, false));
-		layerDoll = layersCol.addChild(new LayerDoll(layersW, dollH, false, dollScale, part -> layers.contains(part.getSerializedName()), part -> {
+		// Off: one quiet line. On: the figure in the middle of its panel (the name of the piece under the mouse goes below it).
+		net.minecraft.client.gui.layouts.FrameLayout layersArea = layersCol.addChild(new net.minecraft.client.gui.layouts.FrameLayout());
+		Component inherited = Component.translatable("skinset.editor.layers_inherit");
+		int noteRows = Ui.TextBlock.rows(font, inherited, layersW, 2);
+		layersNote = layersArea.addChild(new Ui.TextBlock(layersW, noteRows, () -> inherited), s -> s.alignVerticallyTop());
+		layersNoteH = layersNote.getHeight();
+		dollPanel = layersArea.addChild(new DollPanel(layersW, dollH));
+		dollPanelH = dollH;
+		layerDoll = layersArea.addChild(new LayerDoll(layersW, false, dollScale, part -> layers.contains(part.getSerializedName()), part -> {
 			String id = part.getSerializedName();
 			if (!layers.remove(id)) {
 				layers.add(id);
 			}
-		}, () -> manageLayers));
+		}, () -> manageLayers), s -> s.paddingTop(14)); // as much above the figure as its name takes below
+		layerDollH = layerDoll.getHeight();
+		showLayers();
 
 		// Tags and folder: a field each, with a small button beside it for the drop-down of what already exists.
 		LinearLayout sideCol = LinearLayout.vertical().spacing(2);
@@ -239,8 +252,7 @@ final class LookEditorScreen extends Screen {
 			column.addChild(layersCol);
 		}
 
-		ScrollableLayout scroll = new ScrollableLayout(minecraft, column, bottom - top - 2 * Chrome.PAD);
-		scroll.setMinWidth(panelW);
+		scroll = new ScrollableLayout(minecraft, column, bottom - top - 2 * Chrome.PAD);
 		scroll.arrangeElements();
 		scroll.setX(panelX);
 		scroll.setY(top + Chrome.PAD);
@@ -248,7 +260,41 @@ final class LookEditorScreen extends Screen {
 		refresh();
 	}
 
+	private ScrollableLayout scroll;
+	private Ui.TextBlock layersNote;
+	private DollPanel dollPanel;
 	private LayerDoll layerDoll;
+	private int layersNoteH;
+	private int dollPanelH;
+	private int layerDollH;
+
+	/** Shows the line or the figure, whichever the switch asks for; the hidden one takes no height. */
+	private void showLayers() {
+		layersNote.visible = !manageLayers;
+		layersNote.setHeight(manageLayers ? 0 : layersNoteH);
+		dollPanel.visible = manageLayers;
+		dollPanel.setHeight(manageLayers ? dollPanelH : 0);
+		layerDoll.visible = manageLayers;
+		layerDoll.setHeight(manageLayers ? layerDollH : 0);
+	}
+
+	/** The dark panel behind the figure, with the accent bar down its left edge. */
+	private static final class DollPanel extends net.minecraft.client.gui.components.AbstractWidget {
+		DollPanel(int width, int height) {
+			super(0, 0, width, height, Component.empty());
+			active = false;
+		}
+
+		@Override
+		protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+			g.fill(getX(), getY(), getRight(), getBottom(), 0x58000000);
+			g.fill(getX(), getY(), getX() + 2, getBottom(), Ui.accent() | 0xFF000000);
+		}
+
+		@Override
+		protected void updateWidgetNarration(net.minecraft.client.gui.narration.NarrationElementOutput output) {
+		}
+	}
 
 	/**
 	 * The file the look follows, on one line in a quiet field: an eye and the file name (cut short, the whole path under
@@ -610,7 +656,7 @@ final class LookEditorScreen extends Screen {
 	private void drawContent(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
 		smooth.update();
 		super.extractRenderState(g, mouseX, mouseY, partialTick);
-		smooth.drawBar(g, width - Chrome.PAD - 2);
+		smooth.drawBar(g);
 		Ui.centeredText(g, font, title, width / 2, (Chrome.HEADER - 8) / 2, Chrome.WHITE);
 		int y = preview.getY() + preview.getHeight() + 4;
 		Ui.centeredText(g, font, Component.translatable("skinset.rotate"), leftWidth / 2, y, Chrome.MUTED);

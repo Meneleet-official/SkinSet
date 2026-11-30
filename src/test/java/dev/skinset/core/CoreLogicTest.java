@@ -45,6 +45,15 @@ class CoreLogicTest {
 	}
 
 	@Test
+	void formatCharactersAreStrippedFromPathsButNotTheJoiners() {
+		assertEquals("abc/d", LibraryPaths.cleanPath("a\u202Eb\u200Bc\uFEFF/\u2066d\u2069"));
+		assertNull(LibraryPaths.cleanPath("\u202E/\u200E"));
+		String family = "\uD83D\uDC68\u200D\uD83D\uDC69";
+		String persian = "\u0645\u06CC\u200C\u062E";
+		assertEquals(family + "/" + persian, LibraryPaths.cleanPath(family + "/" + persian));
+	}
+
+	@Test
 	void pathsKnowWhereTheyAre() {
 		assertEquals("Anime", LibraryPaths.parentOf("Anime/Girls"));
 		assertNull(LibraryPaths.parentOf("Anime"));

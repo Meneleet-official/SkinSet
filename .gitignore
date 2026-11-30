@@ -41,3 +41,10 @@ replay_*.log
 *.jfr
 devpacks/
 .omc/
+logs/
+/make_*.py
+/*.png
+
+# local drafts, not published
+/skin-mods-report.md
+docs/listing/

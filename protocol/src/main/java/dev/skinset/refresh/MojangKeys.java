@@ -23,11 +23,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
  * Mojang's profile-property signing keys, fetched from {@code https://api.minecraftservices.com/publickeys} on a daemon thread
- * (never on the caller's). {@link #keys()} returns whatever is loaded so far, empty until the first fetch succeeds.
+ * (never on the caller's). {@link #keys()} returns whatever is loaded so far. A {@code yggdrasil_session_pubkey.der} resource
+ * is not to be counted on, so normally that is empty until the first fetch succeeds.
  */
 public final class MojangKeys {
 	static final String URL = "https://api.minecraftservices.com/publickeys";
@@ -40,6 +42,8 @@ public final class MojangKeys {
 			.followRedirects(HttpClient.Redirect.NEVER).build();
 	static final long REFRESH_MILLIS = 6L * 60 * 60 * 1000;
 	private static final long[] BACKOFF_MILLIS = {5_000L, 30_000L, 5 * 60_000L};
+	static final int WARN_AFTER_FAILURES = 3;
+	/** Optional extra key looked up on the classpath; normally absent, leaving the fetched keys as the only ones. */
 	private static final String KEY_RESOURCE = "yggdrasil_session_pubkey.der";
 
 	private static final class Holder {
@@ -50,11 +54,20 @@ public final class MojangKeys {
 	private final List<PublicKey> extra;
 	private volatile List<PublicKey> fetched = List.of();
 	private volatile boolean started;
+	private final Consumer<String> warning;
+	/** Consecutive failed fetches, counted no further than {@link #WARN_AFTER_FAILURES}. */
+	private int failures;
 
 	/** @param source returns the publickeys JSON, or throws / returns null on failure */
 	MojangKeys(Supplier<String> source, List<PublicKey> extra) {
+		this(source, extra, message -> System.getLogger("skinset").log(System.Logger.Level.WARNING, message));
+	}
+
+	/** @param warning receives the one warning of a run of failed fetches */
+	MojangKeys(Supplier<String> source, List<PublicKey> extra, Consumer<String> warning) {
 		this.source = source;
 		this.extra = List.copyOf(extra);
+		this.warning = warning;
 	}
 
 	/** The shared instance fetching from Mojang. */
@@ -67,7 +80,7 @@ public final class MojangKeys {
 		Holder.INSTANCE.start();
 	}
 
-	/** Currently loaded keys (fetched ones plus the optional bundled one); starts the fetch on first use. Never blocks. */
+	/** Currently loaded keys (fetched ones, plus the resource key if one exists); starts the fetch on first use. Never blocks. */
 	public List<PublicKey> keys() {
 		start();
 		return snapshot();
@@ -94,10 +107,8 @@ public final class MojangKeys {
 	}
 
 	private void loop() {
-		int failures = 0;
 		while (!Thread.currentThread().isInterrupted()) {
 			boolean ok = refreshNow();
-			failures = ok ? 0 : failures + 1;
 			try {
 				Thread.sleep(delayMillis(ok, failures));
 			} catch (InterruptedException e) {
@@ -108,9 +119,22 @@ public final class MojangKeys {
 
 	/**
 	 * One fetch and parse. A failed fetch, or an answer without a single usable key, keeps the previous keys; a successful
-	 * fetch with at least one valid key replaces them. Never throws.
+	 * fetch with at least one valid key replaces them. The 3rd consecutive failure gives one warning. Never throws.
 	 */
 	boolean refreshNow() {
+		if (fetchKeys()) {
+			failures = 0;
+			return true;
+		}
+		if (failures < WARN_AFTER_FAILURES && ++failures == WARN_AFTER_FAILURES) {
+			warning.accept("SkinSet could not fetch Mojang's public keys " + WARN_AFTER_FAILURES + " times in a row; "
+					+ (snapshot().isEmpty() ? "signed skins are rejected until a fetch succeeds."
+					: "the keys already loaded stay in use.") + " Check the connection to " + HOST + ".");
+		}
+		return false;
+	}
+
+	private boolean fetchKeys() {
 		try {
 			List<PublicKey> parsed = parse(source.get());
 			if (parsed.isEmpty()) {

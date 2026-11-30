@@ -46,6 +46,10 @@ Helpers: `scripts/live/paper-server.ps1`, `scripts/live/two-clients.md`.
 - [ ] Same on a Fabric server and on a NeoForge server (mod installed on the server).
 - [ ] On Paper: does `setPlayerProfile` close SkinSet's open screen for A?
 - [ ] Write down the real Mojang delay and whether a 429 happened (it decides `WAIT_SECONDS`).
+- [ ] Real account, a server with SkinSet: after each Wear (skin only, cape set, cape removed) read in A's client log
+      `Signed profile sent to the server: source join|session, N ms after the upload` (or the `none sent` timeout
+      line) and write down the source and the time. Never verified live. Then switch servers right after a Wear: the
+      login must not fail with "Failed to verify username". No token, name or UUID in these lines.
 
 ## U3 - Velocity
 
@@ -74,3 +78,20 @@ Helper: `scripts/live/velocity.ps1` (proxy and two Paper backends).
 - [ ] Check the Release: four jars and `SHA256SUMS.txt`; `sha256sum -c SHA256SUMS.txt` passes after download.
 - [ ] Modrinth page: an honest "what other players see" section and a short GIF; four versions (fabric, neoforge,
       paper, velocity) for 26.3.
+
+## U7 - manual checks for the 2026-11-28 changes
+
+Only a person can see these: native file dialogs, the mod loader's buttons, a real mouse. Nothing here is verified yet.
+
+- [ ] Settings, Backup: "Export library…" opens the native save dialog; the zip holds `skinset-library.json`,
+      `skins/` and `capes/`, and no keys or settings.
+- [ ] "Restore from file…" opens the native open dialog; the confirm text counts match what is added; after the
+      restore, a second restore of the same file adds nothing ("already in your library").
+- [ ] Dropping a backup zip on the SkinSet window restores it; dropping a skin pack zip still imports it as a pack.
+- [ ] Fabric with Mod Menu: the config button opens SkinSet settings.
+- [ ] NeoForge: the config button in the mod list opens SkinSet settings.
+- [ ] Scrollbar: drag the thumb in the settings list and in the looks grid; the wheel scrolls both.
+- [ ] Context menu: right click, the Menu key and Shift+F10 open it for the selected look; Ctrl+click several looks and
+      check the multi-select menu; Esc closes it.
+- [ ] Modrinth screenshots re-shot in en_us: run `SKINSET_GAMETEST_LANG=en_us ./gradlew runClientGameTest` (or the parts
+      `menu`, `cards`, `backup`, `sizes`) and look at the frames, then replace the Modrinth ones.

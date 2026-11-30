@@ -42,6 +42,7 @@ def copySharedJava = tasks.register('copySharedJava', Sync) {
 	from('../src/client/java') {
 		exclude 'dev/skinset/client/SkinSetClient.java'
 		exclude 'dev/skinset/client/FabricPlatform.java'
+		exclude 'dev/skinset/client/ModMenuIntegration.java' // Fabric's mod list; NeoForge has its own config button
 		// written against other mods' own classes (3D Skin Layers, Entity Model Features)
 		exclude 'dev/skinset/client/SkinLayers3DImpl.java'
 		exclude 'dev/skinset/gui/EmfPreviewEntity.java'

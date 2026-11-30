@@ -20,6 +20,9 @@ import java.io.ByteArrayOutputStream;
  * Tells a server that has SkinSet (or the SkinSet plugin) what this player wears, so the other players see it at once,
  * without waiting for Mojang. Only the look worn in this game is sent (the skin picture, its model and a small cape),
  * and only to a server that announces the channel; a server without SkinSet is never sent anything.
+ * <p>
+ * With "share looks" off no look is sent and other players' looks are dropped. The frames about this player's own
+ * account skin still go (HELLO, APPLIED, SIGNED_TEXTURES), and STOP takes back a look shared before.
  */
 public final class LookSharing {
 	/** How frames get to the server: the loader's own networking. */
@@ -31,7 +34,8 @@ public final class LookSharing {
 	}
 
 	private static volatile Channel channel;
-	private static boolean helloSent;
+	/** When to say HELLO on this connection. Render thread. */
+	private static final Greeting GREETING = new Greeting();
 	private static int ticks;
 	/** Key of the look the server has now ("" = nothing shared, null = unknown: send again). */
 	private static volatile String sentKey;
@@ -40,10 +44,8 @@ public final class LookSharing {
 	private static volatile int epoch;
 	/** What the server said it can do (null: an old server, or it has not answered yet). */
 	private static volatile Frames.Caps serverCaps;
-	private static int helloTries;
-	private static long helloAt;
-	private static final int HELLO_RETRY_TICKS = 100;
-	private static final int HELLO_MAX_TRIES = 3;
+	static final int HELLO_RETRY_TICKS = 100;
+	static final int HELLO_MAX_TRIES = 3;
 
 	private LookSharing() {
 	}
@@ -78,14 +80,6 @@ public final class LookSharing {
 		return c == null ? NONE : c;
 	}
 
-	/** When (millis) our own APPLIED last went to the server; 0 = never on this connection. */
-	private static volatile long appliedAt;
-
-	/** Did we tell the server about a new skin moments ago, so that a REFRESH answer is believable? */
-	static boolean refreshExpected() {
-		return SyncNotice.withinRefreshWindow(appliedAt, System.currentTimeMillis());
-	}
-
 	/** Does the server we are on have the SkinSet channel (a plugin there that can relay and refresh)? */
 	public static boolean serverHasChannel() {
 		return channel().canSend();
@@ -110,11 +104,10 @@ public final class LookSharing {
 	private static void reset() {
 		epoch++;
 		SessionRefresh.cancel();
-		helloSent = false;
-		helloTries = 0;
+		GREETING.reset();
 		sentKey = null;
 		serverCaps = null;
-		appliedAt = 0;
+		SyncNotice.AWAITING.clear();
 		busy = false;
 	}
 
@@ -124,7 +117,7 @@ public final class LookSharing {
 	 */
 	public static void applied() {
 		if (channel().canSend()) { // carries no data: the server only learns that the account's skin changed (it is public at Mojang anyway)
-			appliedAt = System.currentTimeMillis();
+			SyncNotice.AWAITING.sent(System.currentTimeMillis());
 			channel().send(Frames.applied());
 		}
 		SessionRefresh.begin();
@@ -139,16 +132,29 @@ public final class LookSharing {
 	 * Our own signed profile, fetched from Mojang by this client: lets the server skip its own (rate limited) fetch. Only the
 	 * public profile goes, so it does not depend on "share looks"; only to a server that said it takes it. Render thread.
 	 */
-	static void sendSigned(int forEpoch, String value, String signature) {
+	static boolean sendSigned(int forEpoch, String value, String signature) {
 		Frames.Caps caps = serverCaps;
 		if (forEpoch == epoch && caps != null && caps.signed() && channel().canSend()) {
 			channel().send(Frames.signedTextures(value, signature));
+			return true;
 		}
+		return false;
 	}
 
 	/** Every client tick. Does nothing, cheaply, unless a SkinSet server is there and something changed. */
 	public static void tick(Minecraft mc) {
-		if (!Settings.get().shareLooks) {
+		ticks++;
+		boolean share = Settings.get().shareLooks;
+		boolean connected = mc.player != null && channel().canSend();
+		// Whatever the setting: the server answers with CAPS, which our own skin's refresh needs.
+		if (GREETING.due(connected, share, serverCaps != null, ticks)) {
+			if (GREETING.tries == 1) {
+				Log.LOG.info(share ? "This server has SkinSet: your look is shared with its other players"
+						: "This server has SkinSet: sharing looks is off, so your look is not sent to it");
+			}
+			channel().send(Frames.hello());
+		}
+		if (!share) {
 			// Sharing was switched off: the server stops showing the look it has, instead of keeping it until we leave.
 			String had = sentKey;
 			if (had != null && !had.isEmpty() && !busy && channel().canSend()) {
@@ -157,21 +163,10 @@ public final class LookSharing {
 			}
 			return;
 		}
-		if (mc.player == null || !channel().canSend()) {
+		if (!connected) {
 			return;
 		}
-		if (!helloSent) {
-			helloSent = true;
-			helloTries = 1;
-			helloAt = ticks;
-			Log.LOG.info("This server has SkinSet: your look is shared with its other players");
-			channel().send(Frames.hello());
-		} else if (serverCaps == null && helloTries < HELLO_MAX_TRIES && ticks - helloAt >= HELLO_RETRY_TICKS) {
-			helloTries++; // the first HELLO may have come before the server was ready; an old server never answers, hence the limit
-			helloAt = ticks;
-			channel().send(Frames.hello());
-		}
-		if (++ticks % 20 != 0 && sentKey != null) {
+		if (ticks % 20 != 0 && sentKey != null) {
 			return; // what is worn changes rarely: looked at once a second, not every tick
 		}
 		// The look put on in this game, or else the one the account wears (a restart forgets the first, not the second).
@@ -189,8 +184,8 @@ public final class LookSharing {
 		Net.run(() -> {
 			try {
 				Look look = worn == null ? null : build(worn, capeRef);
-				if (myEpoch != epoch) {
-					return; // the connection changed while the picture was prepared: the old look must not go to the new one
+				if (myEpoch != epoch || !Settings.get().shareLooks) {
+					return; // the connection changed, or sharing was switched off, while the picture was prepared: not sent
 				}
 				if (look == null) {
 					channel().send(Frames.stop());
@@ -211,6 +206,48 @@ public final class LookSharing {
 				}
 			}
 		});
+	}
+
+	/**
+	 * HELLO goes once per connection, again while no CAPS came, and each time sharing is switched back on: the other
+	 * players' looks were dropped while it was off, and the server sends them all again to a repeated HELLO.
+	 */
+	static final class Greeting {
+		private boolean sent;
+		/** Sharing has been off since the last HELLO (or that HELLO went while it was off). */
+		private boolean missedLooks;
+		private int tries;
+		private long at;
+
+		void reset() {
+			sent = false;
+			missedLooks = false;
+			tries = 0;
+		}
+
+		/**
+		 * Asked every tick; true when a HELLO is to be sent now.
+		 *
+		 * @param connected in a game on a server with the channel
+		 * @param answered  CAPS came
+		 */
+		boolean due(boolean connected, boolean share, boolean answered, long tick) {
+			missedLooks |= sent && !share;
+			if (!connected) {
+				return false;
+			}
+			if (!sent || share && missedLooks) {
+				sent = true;
+				missedLooks = !share;
+				tries = 1;
+			} else if (!answered && tries < HELLO_MAX_TRIES && tick - at >= HELLO_RETRY_TICKS) {
+				tries++; // the first HELLO may have come before the server was ready; an old server never answers, hence the limit
+			} else {
+				return false;
+			}
+			at = tick;
+			return true;
+		}
 	}
 
 	/** The look as it goes on the wire, or null when it cannot be shared (too big or not a 64x64 skin). */

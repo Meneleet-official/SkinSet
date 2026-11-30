@@ -9,6 +9,7 @@ import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
+import com.velocitypowered.api.event.player.ServerConnectedEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.permission.Tristate;
 import com.velocitypowered.api.plugin.annotation.DataDirectory;
@@ -214,6 +215,13 @@ public final class SkinSetVelocity {
 		}
 		CommandManager commands = server.getCommandManager();
 		commands.register(commands.metaBuilder("skinset").plugin(this).build(), new BrigadierCommand(root));
+	}
+
+	@Subscribe
+	public void onServerConnected(ServerConnectedEvent event) {
+		if (event.getPreviousServer().isPresent()) { // a switch, not the first server after joining
+			relay.switched(event.getPlayer().getUniqueId());
+		}
 	}
 
 	@Subscribe

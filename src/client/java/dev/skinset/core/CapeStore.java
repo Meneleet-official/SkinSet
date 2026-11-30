@@ -36,6 +36,9 @@ public final class CapeStore {
 	/** The ids in the index as this game last read or wrote it: what is not in it was added by another game, what left it was removed. */
 	private final java.util.Set<String> baseline = new java.util.HashSet<>();
 	private long indexStamp;
+	/** The list has changes that are not on the disk yet (see {@link PendingSaves}). */
+	private boolean pending;
+	private final java.util.function.LongPredicate retry = this::retrySave;
 	/** The index exists but cannot be read at the moment (locked, a drive gone): nothing may be written over it until it can. */
 	private boolean blocked;
 
@@ -113,6 +116,13 @@ public final class CapeStore {
 
 	/** Accepts PNG or JPEG capes: 2:1 canvases from 64x32 up to 2048x1024, and trimmed 46x22 / 92x44 OptiFine ones. */
 	public LocalCape add(String name, byte[] data) throws SkinException {
+		LocalCape c = addUnsaved(name, data);
+		save();
+		return c;
+	}
+
+	/** As {@link #add}, but the list is not written: call {@link #save()} after the last of several. */
+	public LocalCape addUnsaved(String name, byte[] data) throws SkinException {
 		if (data.length > MAX_BYTES) {
 			throw new SkinException("skinset.error.too_large");
 		}
@@ -146,7 +156,6 @@ public final class CapeStore {
 			throw new SkinException("skinset.error.io", e);
 		}
 		capes.add(c);
-		save();
 		return c;
 	}
 
@@ -163,27 +172,51 @@ public final class CapeStore {
 		}
 	}
 
-	/** Writes the list (joined with what another game wrote meanwhile); false when it did not reach the disk. */
+	/**
+	 * Writes the list (joined with what another game wrote meanwhile); false when it did not reach the disk. Without the
+	 * lock nothing is written: the changes stay pending and are tried again later.
+	 */
 	public boolean save() {
+		return save(300);
+	}
+
+	private boolean save(long waitMs) {
 		if (blocked) {
 			return false;
 		}
-		try (SafeFiles.Held lock = SafeFiles.lock(index.resolveSibling(index.getFileName() + ".lock"), 300)) {
-			if (lock != null) {
-				mergeDiskChanges();
-			} else {
-				Log.LOG.warn("The cape list is locked by another game; saving without joining its changes");
+		try (SafeFiles.Held lock = SafeFiles.lock(index.resolveSibling(index.getFileName() + ".lock"), waitMs)) {
+			if (lock == null) {
+				if (!pending) {
+					Log.LOG.warn("The cape list is locked by another game; it will be saved later");
+				}
+				keepPending();
+				return false;
 			}
+			mergeDiskChanges();
 			List<LocalCape> all = new ArrayList<>(capes);
 			all.addAll(unavailable);
 			SafeFiles.writeKeepingBackup(index, GSON.toJson(all));
 			indexStamp = Files.getLastModifiedTime(index).toMillis();
 			rememberBaseline(all);
+			pending = false;
 			return true;
 		} catch (IOException e) {
-			Log.LOG.warn("Could not save the cape list", e);
+			if (!pending) {
+				Log.LOG.warn("Could not save the cape list", e);
+			}
+			keepPending();
 			return false;
 		}
+	}
+
+	private void keepPending() {
+		pending = true;
+		PendingSaves.add(retry);
+	}
+
+	/** Tries to write what is pending; true when nothing is left. */
+	private boolean retrySave(long waitMs) {
+		return !pending || save(waitMs);
 	}
 
 	private void rememberBaseline(List<LocalCape> all) {
@@ -192,7 +225,7 @@ public final class CapeStore {
 	}
 
 	/** If another game wrote the list since this one read it: capes it added come in, capes it removed go. */
-	private void mergeDiskChanges() {
+	private void mergeDiskChanges() throws IOException {
 		try {
 			long stamp = Files.isRegularFile(index) ? Files.getLastModifiedTime(index).toMillis() : 0;
 			if (stamp == 0 || stamp == indexStamp) {
@@ -215,7 +248,7 @@ public final class CapeStore {
 					place(d);
 				}
 			}
-		} catch (IOException | RuntimeException e) {
+		} catch (RuntimeException e) {
 			Log.LOG.warn("Could not join the changes of another game to the cape list", e); // damaged: not merged, the backup keeps it
 		}
 	}

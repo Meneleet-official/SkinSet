@@ -51,16 +51,19 @@ final class SmoothScroll {
 		return true;
 	}
 
-	/** A bar like the card grids', ending at {@code right}: a list that goes on below the edge says so. Call after the widgets are drawn. */
-	void drawBar(net.minecraft.client.gui.GuiGraphicsExtractor g, int right) {
+	/**
+	 * A bar like the card grids', over the scroll area's own one (same place and size, so it is what gets dragged): a list
+	 * that goes on below the edge says so. Call after the widgets are drawn.
+	 */
+	void drawBar(net.minecraft.client.gui.GuiGraphicsExtractor g) {
 		if (area == null || area.maxScrollAmount() <= 0) {
 			return;
 		}
 		int h = area.getHeight();
 		int max = area.maxScrollAmount();
-		int x = right - CardGrid.BAR;
-		int thumb = Math.max(20, h * h / (h + max));
-		int y = area.getY() + (int) (area.scrollAmount() / max * (h - thumb));
+		int x = area.getRight() - CardGrid.BAR;
+		int thumb = Math.min(Math.max(32, h * h / (h + max)), h - 8); // vanilla's thumb, which the drag goes by
+		int y = area.scrollBarY(); // to the pixel where vanilla's is
 		g.fill(x, area.getY(), x + CardGrid.BAR, area.getY() + h, 0x66000000);
 		g.fill(x, y, x + CardGrid.BAR, y + thumb, 0xFFC0C0C0);
 		g.fill(x + CardGrid.BAR - 1, y, x + CardGrid.BAR, y + thumb, 0xFF808080);
@@ -75,7 +78,7 @@ final class SmoothScroll {
 		double dt = at == 0 ? 0 : Math.min(0.1, (now - at) / 1e9);
 		at = now;
 		double current = area.scrollAmount();
-		if (Math.abs(current - last) > 0.5) {
+		if (Math.abs(current - last) > 0.001) { // a slow drag moves by less than a pixel
 			target = current; // moved by the scrollbar or by focus: follow it
 		}
 		target = Math.max(0, Math.min(target, area.maxScrollAmount()));

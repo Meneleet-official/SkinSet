@@ -45,6 +45,7 @@ class RefreshServiceSignedTest {
 		int fetches;
 		final List<SessionProfile> applied = new ArrayList<>();
 		final List<Outcome> reports = new ArrayList<>();
+		Answer answer = Answer.NONE;
 		long now = 0L;
 		final RefreshService service = new RefreshService(this, this, new MojangGate(), () -> now, this,
 				(id, outcome) -> reports.add(outcome), (value, signature) -> GOOD.equals(signature));
@@ -78,7 +79,7 @@ class RefreshServiceSignedTest {
 		@Override
 		public Answer fetch(UUID id) {
 			fetches++;
-			return Answer.NONE;
+			return answer;
 		}
 	}
 
@@ -137,6 +138,64 @@ class RefreshServiceSignedTest {
 		assertFalse(RefreshService.acceptable(null, p));
 		assertFalse(RefreshService.acceptable(ID, null));
 		assertFalse(RefreshService.acceptable(UUID.nameUUIDFromBytes("x".getBytes(StandardCharsets.UTF_8)), p));
+	}
+
+	@Test
+	void anAppliedHeldBackBehindTheSignedApplyDoesNotReportGivingUp() {
+		for (long after : new long[]{RefreshService.LATE_APPLIED_MILLIS - 1, RefreshService.LATE_APPLIED_MILLIS}) {
+			World w = new World();
+			assertTrue(w.service.offerSigned(ID, good("abc123")));
+			w.answer = new SessionFetcher.Answer(good("abc123"), false);
+			w.now = after;
+			w.service.request(ID);
+			while (!w.later.isEmpty()) {
+				w.now += 60_000;
+				w.later.remove(0).run();
+			}
+			assertEquals(after < RefreshService.LATE_APPLIED_MILLIS ? List.of(Outcome.SHOWN) : List.of(Outcome.SHOWN, Outcome.GAVE_UP),
+					w.reports);
+		}
+	}
+
+	@Test
+	void anAppliedHeldBackBehindAPollThatShowedTheSkinDoesNotReportGivingUp() {
+		World w = new World();
+		w.answer = new SessionFetcher.Answer(good("abc123"), false);
+		w.service.request(ID);
+		w.later.remove(0).run();
+		w.now = 3_000;
+		w.service.request(ID);
+		while (!w.later.isEmpty()) {
+			w.now += 60_000;
+			w.later.remove(0).run();
+		}
+		assertEquals(List.of(Outcome.SHOWN), w.reports);
+	}
+
+	@Test
+	void aSecondSkinWornQuicklyThatMojangNeverAnswersForReportsGivingUp() {
+		World w = new World(); // the fetcher answers nothing
+		assertTrue(w.service.offerSigned(ID, good("abc123")));
+		w.now = 1_000;
+		w.service.request(ID);
+		while (!w.later.isEmpty()) {
+			w.now += 60_000;
+			w.later.remove(0).run();
+		}
+		assertEquals(List.of(Outcome.SHOWN, Outcome.GAVE_UP), w.reports);
+	}
+
+	@Test
+	void aRefusedPollIsReportedAlsoRightAfterASkinWasShown() {
+		World w = new World();
+		assertTrue(w.service.offerSigned(ID, good("abc123")));
+		for (int i = 0; i < RefreshJobs.MAX_ACTIVE_POLLS; i++) {
+			UUID other = UUID.randomUUID();
+			w.online.add(other);
+			w.service.request(other);
+		}
+		w.service.request(ID);
+		assertEquals(List.of(Outcome.SHOWN, Outcome.GAVE_UP), w.reports);
 	}
 
 	@Test

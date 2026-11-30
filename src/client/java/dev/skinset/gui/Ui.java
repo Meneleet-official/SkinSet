@@ -96,13 +96,37 @@ final class Ui {
 	/** A row of colour swatches: the Locator Bar colour first, then the presets. Click one to use it. */
 	static final class AccentPicker extends AbstractWidget {
 		private static final int SIZE = 18;
+		private static final int STEP = SIZE + 4;
+		/** The width that holds every swatch in one row. */
+		static final int ONE_ROW = (PRESETS.length + 1) * STEP - 4;
 
+		/** Every swatch is always there: a narrow picker wraps them onto more rows. */
 		AccentPicker(int width) {
-			super(0, 0, width, SIZE, Component.translatable("skinset.opt.accent"));
+			super(0, 0, width, rows(width) * STEP - 4, Component.translatable("skinset.opt.accent"));
+		}
+
+		private static int perRow(int width) {
+			return Math.max(1, Math.min(PRESETS.length + 1, (width + 4) / STEP));
+		}
+
+		private static int rows(int width) {
+			return (PRESETS.length + perRow(width)) / perRow(width);
 		}
 
 		private int count() {
-			return Math.min(PRESETS.length + 1, (getWidth() + 4) / (SIZE + 4));
+			return PRESETS.length + 1;
+		}
+
+		/** The swatch under a point, or -1. */
+		private int swatchAt(double mouseX, double mouseY) {
+			double dx = mouseX - getX();
+			double dy = mouseY - getY();
+			int perRow = perRow(getWidth());
+			if (dx < 0 || dy < 0 || dx >= perRow * STEP || dx % STEP >= SIZE || dy % STEP >= SIZE) {
+				return -1;
+			}
+			int i = (int) (dy / STEP) * perRow + (int) (dx / STEP);
+			return i < count() ? i : -1;
 		}
 
 		/** The swatch the keys are on. */
@@ -137,24 +161,29 @@ final class Ui {
 		protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
 			String current = dev.skinset.core.Settings.get().accent;
 			Font font = Minecraft.getInstance().font;
+			int perRow = perRow(getWidth());
+			int under = isHovered() ? swatchAt(mouseX, mouseY) : -1;
 			for (int i = 0; i < count(); i++) {
-				int x = getX() + i * (SIZE + 4);
+				int x = getX() + i % perRow * STEP;
+				int y = getY() + i / perRow * STEP;
 				int color = i == 0 ? locatorColor() : PRESETS[i - 1];
 				boolean chosen = settingAt(i).equalsIgnoreCase(current == null ? "locator" : current);
-				boolean hover = mouseX >= x && mouseX < x + SIZE && mouseY >= getY() && mouseY < getY() + SIZE;
-				g.fill(x, getY(), x + SIZE, getY() + SIZE, color);
-				g.outline(x, getY(), SIZE, SIZE, chosen ? TEXT : hover ? 0xC0FFFFFF : 0x40000000);
+				g.fill(x, y, x + SIZE, y + SIZE, color);
+				g.outline(x, y, SIZE, SIZE, chosen ? TEXT : i == under ? 0xC0FFFFFF : 0x40000000);
 				if (i == 0) {
 					// The Locator Bar swatch is marked, so it is clear it follows the account.
-					g.text(font, "L", x + (SIZE - font.width("L")) / 2, getY() + 5, 0xFF000000, false);
+					g.text(font, "L", x + (SIZE - font.width("L")) / 2, y + 5, 0xFF000000, false);
 				}
+			}
+			if (under == 0) {
+				g.setTooltipForNextFrame(font, font.split(Component.translatable("skinset.accent.locator"), 220), mouseX, mouseY);
 			}
 		}
 
 		@Override
 		public void onClick(MouseButtonEvent event, boolean doubleClick) {
-			int i = (int) ((event.x() - getX()) / (SIZE + 4));
-			if (i >= 0 && i < count()) {
+			int i = swatchAt(event.x(), event.y());
+			if (i >= 0) {
 				choose(i);
 			}
 		}
@@ -520,6 +549,15 @@ final class Ui {
 			iconColor = color;
 		}
 
+		private Icon badge;
+		private int badgeColor;
+
+		/** A small coloured icon before the label, drawn only when both fit; the button keeps its width. null takes it off. */
+		void setBadge(Icon icon, int color) {
+			badge = icon;
+			badgeColor = color;
+		}
+
 		/** Puts an icon in front of the label; the button is made wide enough for both. */
 		void setLead(Icon icon, Font font) {
 			lead = icon;
@@ -589,6 +627,15 @@ final class Ui {
 				return;
 			}
 			int color = !active ? 0x70FFFFFF : selected ? accent() : style == Style.TAB && !hover ? MUTED : TEXT;
+			if (badge != null && lead == null) {
+				int both = badge.w + 5 + font.width(getMessage());
+				if (both <= w - 8) {
+					int start = x + (w - both) / 2;
+					badge.draw(g, start, y + (h - badge.h) / 2, badgeColor);
+					g.text(font, getMessage().getString(), start + badge.w + 5, y + (h - 8) / 2, color, false);
+					return;
+				}
+			}
 			int room = w - 8 - (lead == null ? 0 : lead.w + 5);
 			String label = ellipsize(font, getMessage().getString(), room);
 			int textW = font.width(label);
@@ -697,7 +744,11 @@ final class Ui {
 			int textY = getY() + (getHeight() - 8) / 2;
 			Component v = value.get();
 			int valueW = font.width(v) + 12;
-			text(g, font, getMessage(), getX() + 6, textY, getWidth() - valueW - 12, !active ? DIM : hover ? TEXT : MUTED);
+			int nameRoom = getWidth() - valueW - 12;
+			text(g, font, getMessage(), getX() + 6, textY, nameRoom, !active ? DIM : hover ? TEXT : MUTED);
+			if (isHovered() && font.width(getMessage()) > nameRoom) {
+				g.setTooltipForNextFrame(font, font.split(getMessage(), 220), mouseX, mouseY);
+			}
 			Boolean state = active ? on.get() : null;
 			int vx = getRight() - valueW - 4;
 			if (state != null) {
@@ -754,7 +805,7 @@ final class Ui {
 		/** A small magnifying glass at the start of the field, so it reads as a search box even when empty. */
 		FlatEditBox searchIcon() {
 			searchIcon = true;
-			textLeft = 16;
+			textLeft = 18;
 			return this;
 		}
 

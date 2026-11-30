@@ -52,14 +52,29 @@ public final class RefreshService {
 	private final RefreshJobs jobs = new RefreshJobs();
 	/** Players whose new skin was already shown by the running poll (main thread). */
 	private final Set<UUID> shown = new HashSet<>();
+	/**
+	 * Players whose running poll was asked for right after their new skin was shown: it ends without GAVE_UP if Mojang
+	 * still answers with that skin.
+	 */
+	private final Set<UUID> late = new HashSet<>();
+	/** The textures last put on each player, by a poll or from signed textures (main thread). */
+	private final Map<UUID, Textures> lastShown = new HashMap<>();
 	/** What {@link #offerSigned} applied to each player last (main thread). */
 	private final Map<UUID, Textures> signedApplied = new HashMap<>();
 	/** When {@link #offerSigned} last applied to each player (main thread). */
 	private final Map<UUID, Long> signedAt = new HashMap<>();
+	/** When a new skin was last put on each player, by a poll or from signed textures (main thread). */
+	private final Map<UUID, Long> shownAt = new HashMap<>();
 	/** A signed profile older than this is not taken. */
 	static final long MAX_AGE_MILLIS = 24L * 60 * 60 * 1000;
 	/** The least time between two signed applies to one player. */
 	static final long MIN_SIGNED_INTERVAL_MILLIS = 10_000L;
+	/**
+	 * An "applied" held back by the cooldown can arrive after the same skin was already shown (by the poll before it, or
+	 * from signed textures). A poll asked for this soon after that, which ends with Mojang still showing that skin, does not
+	 * report that it gave up. It covers the default cooldown of 4 s and a tick.
+	 */
+	static final long LATE_APPLIED_MILLIS = 5_000L;
 
 	/**
 	 * @param clock  milliseconds, for the gate
@@ -92,6 +107,12 @@ public final class RefreshService {
 			return;
 		}
 		long chain = jobs.requested(id);
+		Long last = shownAt.get(id);
+		if (last != null && clock.getAsLong() - last < LATE_APPLIED_MILLIS) {
+			late.add(id);
+		} else {
+			late.remove(id);
+		}
 		if (chain == RefreshJobs.REFUSED) {
 			report.accept(id, Outcome.GAVE_UP); // too many players are being polled: try again later
 		} else if (chain >= 0) {
@@ -137,6 +158,8 @@ public final class RefreshService {
 		applier.apply(id, profile);
 		signedApplied.put(id, fresh);
 		signedAt.put(id, now);
+		shownAt.put(id, now);
+		lastShown.put(id, plain);
 		shown.remove(id);
 		report.accept(id, Outcome.SHOWN);
 		return true;
@@ -186,8 +209,11 @@ public final class RefreshService {
 	public void forget(UUID id) {
 		jobs.forget(id);
 		shown.remove(id);
+		late.remove(id);
+		lastShown.remove(id);
 		signedApplied.remove(id);
 		signedAt.remove(id);
+		shownAt.remove(id);
 	}
 
 	/** Background thread. */
@@ -226,6 +252,8 @@ public final class RefreshService {
 		RefreshJobs.Step step = jobs.answered(id, chain, generation, changed, answer.rateLimited());
 		if (step.apply()) {
 			applier.apply(id, answer.profile());
+			shownAt.put(id, clock.getAsLong());
+			lastShown.put(id, fresh);
 			if (shown.add(id)) {
 				report.accept(id, Outcome.SHOWN);
 			}
@@ -233,7 +261,10 @@ public final class RefreshService {
 		if (step.nextDelaySeconds() >= 0) {
 			scheduler.later(() -> attempt(id, chain), step.nextDelaySeconds() * 1000L + RefreshJobs.jitterMillis());
 		} else if (!shown.remove(id) && !step.apply()) {
-			report.accept(id, Outcome.GAVE_UP);
+			boolean nothingNewer = late.remove(id) && fresh != null && fresh.isFor(id) && fresh.sameLook(lastShown.get(id));
+			if (!nothingNewer) {
+				report.accept(id, Outcome.GAVE_UP);
+			}
 		}
 	}
 }

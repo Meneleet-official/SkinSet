@@ -20,7 +20,7 @@ import java.util.UUID;
  * mod): a thin adapter that gives the shared {@link RefreshService} Paper's scheduler and players. The service asks
  * Mojang's session server (through one gate for the whole server) until it shows another skin than the player wears
  * here, then {@code setPlayerProfile} swaps it in; Paper hides and shows the player again to everyone, no relog. Only
- * asked for by the player's own SkinSet client (the relay lets that happen once in 15 seconds).
+ * asked for by the player's own SkinSet client (the relay lets that happen once in 4 seconds by default, see applied-cooldown-seconds).
  * <p>
  * Vanilla clients only draw another player's skin from a textures property signed by Mojang, so the picture SkinSet
  * players send each other cannot be shown to players without the mod: this has to wait for Mojang.

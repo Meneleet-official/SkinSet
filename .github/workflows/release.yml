@@ -155,6 +155,6 @@ jobs:
             curl --fail-with-body -sS -X POST https://api.modrinth.com/v2/version \
               -H "Authorization: $MODRINTH_TOKEN" \
               -H "User-Agent: skinset-release-workflow" \
-              -F "data=$data" -F "file=@$file"
+              --form-string "data=$data" -F "file=@$file"
             echo
           done

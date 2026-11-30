@@ -47,14 +47,15 @@ abstract class OptionsScreen extends Screen {
 		int panelX = leftWidth + Chrome.PAD;
 		int panelW = width - panelX - Chrome.PAD;
 		// Rows grow with the window up to a comfortable reading width, and then stand in the middle of the panel.
-		int fullW = Math.min(520, panelW - 14); // room for the scrollbar
+		// The scroll area puts the column 10 pixels in from the panel's left edge; as much is left on the right for the scrollbar.
+		int columnW = panelW - 20;
+		int fullW = Math.min(520, columnW);
 		LinearLayout column = LinearLayout.vertical().spacing(2);
 		column.defaultCellSetting().alignHorizontallyCenter();
-		column.addChild(net.minecraft.client.gui.layouts.SpacerElement.width(panelW - 14));
+		column.addChild(net.minecraft.client.gui.layouts.SpacerElement.width(columnW));
 		build(column, fullW, (fullW - 4) / 2);
 
 		ScrollableLayout scroll = new ScrollableLayout(minecraft, column, bottom - top - 2 * Chrome.PAD);
-		scroll.setMinWidth(panelW);
 		scroll.arrangeElements();
 		scroll.setX(panelX);
 		scroll.setY(top + Chrome.PAD);
@@ -76,7 +77,7 @@ abstract class OptionsScreen extends Screen {
 	public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
 		smooth.update();
 		super.extractRenderState(g, mouseX, mouseY, partialTick);
-		smooth.drawBar(g, width - Chrome.PAD - 2);
+		smooth.drawBar(g);
 		int y = preview.getY() + preview.getHeight() + 4;
 		Ui.centeredText(g, font, Component.translatable("skinset.rotate"), leftWidth / 2, y, Chrome.MUTED);
 		Ui.status(g, font, status, leftWidth / 2, y + 11, leftWidth - 2 * Chrome.PAD, Chrome.WHITE, 2, mouseX, mouseY);

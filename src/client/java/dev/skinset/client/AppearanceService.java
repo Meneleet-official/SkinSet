@@ -1,6 +1,7 @@
 package dev.skinset.client;
 
 import dev.skinset.core.CapeApi;
+import dev.skinset.core.ExpectedLook;
 import dev.skinset.core.PresetStore;
 import dev.skinset.core.Settings;
 import dev.skinset.core.SkinException;
@@ -78,6 +79,7 @@ public final class AppearanceService {
 	/** Render thread. */
 	public static void apply(SkinPreset p) {
 		generation++;
+		SessionRefresh.cancel(); // a poll for the previous look is over
 		PresetStore store = PresetStore.get();
 		store.setStaleId(null); // what is sent now is the picture as it is
 		SkinPreset before = worn();
@@ -168,25 +170,24 @@ public final class AppearanceService {
 		boolean slim = p.slim();
 		String cape = p.cape;
 		int gen = generation;
-		java.util.UUID account = mc.getUser().getProfileId();
 		dev.skinset.core.Net.run(() -> {
 			try {
 				String skin = PresetStore.hash(png) + (slim ? ":slim" : ":wide");
 				boolean capeChange = cape != null && (cape.startsWith("mojang:") || SkinPreset.NO_CAPE.equals(cape));
-				if (!skin.equals(skinSent) || capeChange) {
-					SessionRefresh.arm(account); // what the account shows now, to tell when the new look is there
-				} else {
-					SessionRefresh.disarm();
-				}
+				ExpectedLook skinAnswer = null;
+				ExpectedLook capeAnswer = null;
 				if (!skin.equals(skinSent)) {
-					SkinUploader.upload(token, slim, png);
+					skinAnswer = SkinUploader.upload(token, slim, png);
+					SessionRefresh.skinUploaded();
 					if (gen == generation) {
 						skinSent = skin;
 					}
 				}
-				if (cape != null && (cape.startsWith("mojang:") || SkinPreset.NO_CAPE.equals(cape))) {
-					CapeApi.setActive(token, cape.startsWith("mojang:") ? cape.substring(7) : null);
+				if (capeChange) {
+					capeAnswer = CapeApi.setActive(token, cape.startsWith("mojang:") ? cape.substring(7) : null);
 				}
+				// A retry that only had the cape left learns the skin from the cape answer.
+				SessionRefresh.accountChanged(ExpectedLook.after(skinAnswer, capeChange, SkinPreset.NO_CAPE.equals(cape), capeAnswer));
 				finish(p, gen, null);
 			} catch (SkinException e) {
 				finish(p, gen, e);

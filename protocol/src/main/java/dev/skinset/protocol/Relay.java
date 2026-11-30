@@ -42,6 +42,16 @@ public final class Relay {
 		boolean mod;
 		/** When CAPS was last sent to this connection (after a send that worked), or MIN_VALUE. */
 		long capsAt = Long.MIN_VALUE;
+		/** When this connection last got all the others' looks (the first time, or for a repeated HELLO), or MIN_VALUE. */
+		long caughtUpAt = Long.MIN_VALUE;
+		/** Which of {@link #CATCH_UP_SPACING_MILLIS} has to pass after that. */
+		int catchUpStep;
+		/** When the last HELLO came, or MIN_VALUE. */
+		long helloAt = Long.MIN_VALUE;
+		/** A repeated HELLO came too soon after that: answered by {@link #tick}. */
+		boolean catchUpPending;
+		/** The player moved to another server: the next catch-up waits only {@link #SWITCH_SPACING_MILLIS}. */
+		boolean switched;
 		/** False while only a frame has come and the server has not yet called {@link #join}. */
 		boolean joined;
 		long seenAt;
@@ -65,6 +75,16 @@ public final class Relay {
 	private static final long GHOST_MILLIS = 30_000;
 	/** HELLO is answered with CAPS at most this often per player, so a client that repeats HELLO cannot make the server flood it. */
 	private static final long CAPS_SPACING_MILLIS = 2_000;
+	/**
+	 * The answer to a repeated HELLO is every look, so it backs off: the first comes this long after the looks of the first
+	 * HELLO at the soonest, the next ones after longer waits; a sooner HELLO is answered when the wait is over. The first
+	 * wait is longer than the five seconds after which a client that got no CAPS says HELLO again.
+	 */
+	private static final long[] CATCH_UP_SPACING_MILLIS = {10_000, 30_000, 60_000};
+	/** After this long without a HELLO the waits start from the shortest again (so does a rejoin). */
+	private static final long CATCH_UP_QUIET_MILLIS = 60_000;
+	/** The least time between the looks a player got and the ones sent after a server switch, so hopping cannot amplify. */
+	private static final long SWITCH_SPACING_MILLIS = 5_000;
 	private static final long UNSTAMPED = Long.MIN_VALUE;
 
 	private final Map<UUID, Member> members = new HashMap<>();
@@ -164,6 +184,18 @@ public final class Relay {
 		}
 	}
 
+	/**
+	 * Behind a proxy: the player moved to another server and their client forgot the looks. The waits of repeated HELLOs
+	 * start again, and the next answer comes {@link #SWITCH_SPACING_MILLIS} after the last at the soonest.
+	 */
+	public synchronized void switched(UUID id) {
+		Member member = members.get(id);
+		if (member != null) {
+			member.catchUpStep = 0;
+			member.switched = true;
+		}
+	}
+
 	/** A player left. Their frames are dropped for the next 30 seconds (counted from the next call that has a clock). */
 	public synchronized void leave(UUID id) {
 		forget(id);
@@ -215,8 +247,16 @@ public final class Relay {
 		switch (message) {
 			case Frames.Hello ignored -> {
 				sendCaps(member, now);
+				if (member.helloAt != Long.MIN_VALUE && now - member.helloAt >= CATCH_UP_QUIET_MILLIS) {
+					member.catchUpStep = 0;
+				}
+				member.helloAt = now;
 				if (enabled) {
-					becomeAware(member);
+					if (member.aware) {
+						catchUp(member, now);
+					} else {
+						becomeAware(member, now);
+					}
 				}
 			}
 			case Frames.Share share -> {
@@ -226,7 +266,7 @@ public final class Relay {
 				}
 				if (share.look().equals(member.look)) {
 					member.pending = null;
-					becomeAware(member);
+					becomeAware(member, now);
 					return Result.OK;
 				}
 				if (member.lastShare != Long.MIN_VALUE && now - member.lastShare < minIntervalMillis) {
@@ -291,7 +331,7 @@ public final class Relay {
 	private void publish(Member member, Look look, long now) {
 		member.lastShare = now;
 		member.look = look;
-		becomeAware(member);
+		becomeAware(member, now);
 		broadcast(Frames.remote(member.peer.id(), look), member.peer.id());
 	}
 
@@ -309,7 +349,8 @@ public final class Relay {
 	}
 
 	/**
-	 * Call about once a second: sends looks and handles "applied" notes that were held back, forgets players who never joined,
+	 * Call about once a second: sends looks and handles repeated HELLOs and "applied" notes that were held back, forgets players
+	 * who never joined,
 	 * and forgets cooldowns and left players whose time has passed.
 	 */
 	public synchronized void tick(long now) {
@@ -321,6 +362,9 @@ public final class Relay {
 					Look look = member.pending;
 					member.pending = null;
 					publish(member, look, now);
+				}
+				if (member.catchUpPending) {
+					catchUp(member, now);
 				}
 			}
 		}
@@ -388,13 +432,40 @@ public final class Relay {
 		return new HashSet<>(hidden);
 	}
 
-	/** A player who has said hello (or shared) is told what the others wear, once. */
-	private void becomeAware(Member member) {
+	/** The first HELLO (or share) of a connection: the player is told what the others wear. */
+	private void becomeAware(Member member, long now) {
 		if (member.aware) {
 			return;
 		}
 		member.aware = true;
+		member.caughtUpAt = now;
 		onAware.accept(member.peer.id());
+		sendLooks(member);
+	}
+
+	/**
+	 * A further HELLO: the client may have dropped the looks (sharing was off) or forgotten them (it changed servers behind a
+	 * proxy), so they are sent again, spaced by {@link #CATCH_UP_SPACING_MILLIS}. The client may say it only once, so
+	 * a HELLO that comes sooner is not dropped but left for {@link #tick}.
+	 */
+	private void catchUp(Member member, long now) {
+		long wait = member.switched ? SWITCH_SPACING_MILLIS : CATCH_UP_SPACING_MILLIS[member.catchUpStep];
+		if (now - member.caughtUpAt < wait) {
+			member.catchUpPending = true;
+			return;
+		}
+		member.catchUpPending = false;
+		member.caughtUpAt = now;
+		if (member.switched) {
+			member.switched = false; // the waits go on as after the first HELLO of a connection
+		} else {
+			member.catchUpStep = Math.min(member.catchUpStep + 1, CATCH_UP_SPACING_MILLIS.length - 1);
+		}
+		sendLooks(member);
+	}
+
+	/** Every look worn by someone else; a hidden player has none (see {@link #hide}). */
+	private void sendLooks(Member member) {
 		for (Member other : new ArrayList<>(members.values())) {
 			if (other != member && other.look != null) {
 				deliver(member, Frames.remote(other.peer.id(), other.look));

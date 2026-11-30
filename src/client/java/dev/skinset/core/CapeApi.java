@@ -28,7 +28,7 @@ public final class CapeApi {
 
 	/** Blocking. Call off the render thread. */
 	public static List<Owned> list(String token) throws SkinException {
-		HttpResponse<String> r = send(builder(PROFILE, token).GET().build());
+		HttpResponse<String> r = send(builder(PROFILE, token).GET().build(), HttpResponse.BodyHandlers.ofString());
 		check(r);
 		try {
 			List<Owned> out = new ArrayList<>();
@@ -48,14 +48,28 @@ public final class CapeApi {
 		}
 	}
 
-	/** Blocking. Pass null to hide the cape. */
-	public static void setActive(String token, String capeId) throws SkinException {
+	/**
+	 * Blocking. Pass null to hide the cape.
+	 *
+	 * @return the look the account has now, or null when Mojang's answer does not tell (the change still succeeded)
+	 */
+	public static ExpectedLook setActive(String token, String capeId) throws SkinException {
 		HttpRequest req = capeId == null
 				? builder(ACTIVE, token).DELETE().build()
 				: builder(ACTIVE, token).header("Content-Type", "application/json")
 						.PUT(HttpRequest.BodyPublishers.ofString("{\"capeId\":\"" + capeId.replaceAll("[^0-9a-fA-F-]", "") + "\"}", StandardCharsets.UTF_8))
 						.build();
-		check(send(req));
+		HttpResponse<InputStream> response = send(req, HttpResponse.BodyHandlers.ofInputStream());
+		if (response.statusCode() / 100 == 2) {
+			return ExpectedLook.read(response.body());
+		}
+		try {
+			response.body().close();
+		} catch (IOException e) {
+			Log.LOG.debug("Could not close an answer: {}", e.getClass().getSimpleName());
+		}
+		check(response);
+		return null; // not reached: every other status has thrown
 	}
 
 	/** Blocking. Downloads a cape texture; only minecraft.net hosts are accepted. */
@@ -90,9 +104,9 @@ public final class CapeApi {
 		return HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(15)).header("Authorization", "Bearer " + token);
 	}
 
-	private static HttpResponse<String> send(HttpRequest req) throws SkinException {
+	private static <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> handler) throws SkinException {
 		try {
-			return Net.HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+			return Net.HTTP.send(req, handler);
 		} catch (IOException e) {
 			throw new SkinException("skinset.error.network", e);
 		} catch (InterruptedException e) {

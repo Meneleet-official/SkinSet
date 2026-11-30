@@ -17,6 +17,18 @@ repositories {
 			includeGroup "maven.modrinth"
 		}
 	}
+	// Mod Menu's API, for its config button (optional at run time).
+	exclusiveContent {
+		forRepository {
+			maven {
+				name = "TerraformersMC"
+				url = "https://maven.terraformersmc.com/releases"
+			}
+		}
+		filter {
+			includeGroup "com.terraformersmc"
+		}
+	}
 	// Add repositories to retrieve artifacts from in here.
 	// You should only use this when depending on other mods because
 	// Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
@@ -63,6 +75,8 @@ dependencies {
 	clientCompileOnly "maven.modrinth:entitytexturefeatures:7.2.6-fabric-26.3"
 	// 3D Skin Layers: the mannequin and the cards turn the outer layers into 3D when it is installed (see SkinLayers3DCompat).
 	clientCompileOnly "maven.modrinth:3dskinlayers:gjM2TO0L"
+	// Mod Menu: the config button in its mod list (see ModMenuIntegration); only loaded when it is installed.
+	clientCompileOnly "com.terraformersmc:modmenu:${project.modmenu_version}"
 
 	// Plain tests of the logic that needs no running game (./gradlew test, part of build).
 	testImplementation sourceSets.client.output

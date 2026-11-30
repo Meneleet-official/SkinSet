@@ -38,7 +38,7 @@ final class Chrome {
 	}
 
 	/** The tallest the big preview gets: it grows with the window, to this. */
-	static final int PREVIEW_MAX = 280;
+	static final int PREVIEW_MAX = 360;
 
 	/** Bars and cards. {@code panelX} is where the library card starts; 0 means one full-width card. */
 	static void drawFrame(GuiGraphicsExtractor g, Screen s, int panelX) {
