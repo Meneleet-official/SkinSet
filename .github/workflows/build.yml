@@ -72,6 +72,8 @@ jobs:
 
   gametest:
     runs-on: ubuntu-24.04
+    # A game that cannot open a window sits on its error forever; without a limit GitHub waits six hours.
+    timeout-minutes: 30
     steps:
       - name: checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -85,8 +87,15 @@ jobs:
       - name: make gradle wrapper executable
         run: chmod +x ./gradlew
       - name: install a virtual display
-        run: sudo apt-get update && sudo apt-get install -y xvfb libgl1-mesa-dri
+        run: >-
+          sudo apt-get update && sudo apt-get install -y xvfb mesa-utils libgl1 libgl1-mesa-dri libglx-mesa0
+          libegl1 libegl-mesa0 libvulkan1 mesa-vulkan-drivers
+      - name: show what the virtual display offers
+        run: xvfb-run -a -s "-screen 0 2560x1440x24" glxinfo -B
       - name: client game test (opens every screen)
+        # SDL finds no matching GLX visual on Xvfb, so OpenGL goes through EGL; Vulkan (lavapipe) is the game's other choice.
+        env:
+          SDL_VIDEO_FORCE_EGL: '1'
         run: xvfb-run -a -s "-screen 0 2560x1440x24" ./gradlew runClientGameTest
       - name: capture screenshots
         if: always()
