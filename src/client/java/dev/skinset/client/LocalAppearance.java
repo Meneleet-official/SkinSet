@@ -161,6 +161,11 @@ public final class LocalAppearance {
 		}
 		try {
 			if (ref.startsWith("mojang:")) {
+				if (OwnedCapes.state() == OwnedCapes.State.NOT_LOADED && !OfflineMode.active()) {
+					// A look with an account cape worn from the wheel before any cape screen was opened: without the list
+					// the game's cached (old) cape would be drawn instead of the chosen one.
+					OwnedCapes.load(false);
+				}
 				OwnedCapes.Cape owned = OwnedCapes.byId(ref.substring(7));
 				return owned == null ? null : owned.tex();
 			}

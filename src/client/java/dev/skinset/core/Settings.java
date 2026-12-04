@@ -63,6 +63,12 @@ public final class Settings {
 	public int skinColumns;
 	public int capeColumns;
 
+	/**
+	 * A folder the player picked (cloud-synced, a USB stick, one a sandboxed launcher allows) whose library zip every game
+	 * using it merges with; null = off. Only ever used as a path, never run or opened as anything else.
+	 */
+	public String syncFolder;
+
 	/** The first look has been worn, so the gallery no longer says how to wear one. */
 	public boolean coachDone;
 
@@ -103,8 +109,10 @@ public final class Settings {
 					}
 					if (s.activeCapeRef == null && s.activeOptifineCape != null) {
 						s.activeCapeRef = "optifine:" + s.activeOptifineCape; // settings written by an earlier version
-						s.activeOptifineCape = null;
 					}
+					// Always dropped: left in the file, it would turn into the worn cape again at the launch after the
+					// player took the OptiFine cape off (activeCapeRef null).
+					s.activeOptifineCape = null;
 					if (s.cardSize < 0) {
 						s.cardSize = CardSizes.fromColumns(Math.max(s.skinColumns, s.capeColumns)); // earlier versions: cards per row
 					}
@@ -113,6 +121,9 @@ public final class Settings {
 					}
 					if (s.pausePreview == null) {
 						s.pausePreview = "right";
+					}
+					if (s.syncFolder != null && s.syncFolder.isBlank()) {
+						s.syncFolder = null;
 					}
 					return s;
 				}

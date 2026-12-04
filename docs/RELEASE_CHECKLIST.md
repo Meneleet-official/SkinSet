@@ -93,5 +93,12 @@ Only a person can see these: native file dialogs, the mod loader's buttons, a re
 - [ ] Scrollbar: drag the thumb in the settings list and in the looks grid; the wheel scrolls both.
 - [ ] Context menu: right click, the Menu key and Shift+F10 open it for the selected look; Ctrl+click several looks and
       check the multi-select menu; Esc closes it.
+- [ ] Sync folder, two game folders: choose the same folder in both; add a look in one, close the SkinSet window, then
+      "Sync now" in the other; the look appears once (no duplicate), `skinset-library.zip` and `.bak` are in the folder.
+- [ ] Sync folder in a sandboxed Modrinth App instance with the folder allowed in the launcher's sandbox settings: the
+      sandbox hint shows; after a restart the sync at start still works without choosing the folder again. Without the
+      folder allowed, after a restart the status names the sandbox as the likely reason and nothing retries in a loop.
+- [ ] Sync folder missing: unplug the USB stick (or rename the folder); the status says the folder cannot be found, no
+      folder is created, the log has one line for it.
 - [ ] Modrinth screenshots re-shot in en_us: run `SKINSET_GAMETEST_LANG=en_us ./gradlew runClientGameTest` (or the parts
       `menu`, `cards`, `backup`, `sizes`) and look at the frames, then replace the Modrinth ones.

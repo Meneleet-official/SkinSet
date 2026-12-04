@@ -98,6 +98,50 @@ public final class SettingsScreen extends OptionsScreen {
 		column.addChild(new Ui.TextBlock(fullW, Ui.TextBlock.rows(font, Component.translatable("skinset.backup.hint"), fullW, 8),
 				() -> Component.translatable("skinset.backup.hint")));
 
+		// A folder that games which cannot share the library (a sandboxed launcher, another computer) all merge with.
+		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.section.sync")));
+		String syncPath = s.syncFolder;
+		Ui.TextBlock where = column.addChild(new Ui.TextBlock(fullW, 1, () -> syncPath == null
+				? Component.translatable("skinset.sync.none") : Component.literal(shortened(syncPath, fullW - 4))));
+		if (syncPath != null) {
+			where.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(syncPath)));
+		}
+		LinearLayout sync = column.addChild(LinearLayout.horizontal().spacing(4));
+		Ui.FlatButton choose = sync.addChild(Ui.button(Component.translatable("skinset.sync.choose"), Ui.Style.ACTION, btn ->
+				FilePicker.pickFolder(picked -> {
+					dev.skinset.client.FolderSync.setFolder(picked);
+					if (minecraft.gui.screen() == this) {
+						rebuildWidgets(); // the path above is shown as it was when the rows were made
+					}
+				})));
+		choose.setWidth(half);
+		Ui.FlatButton now = sync.addChild(Ui.button(Component.translatable("skinset.sync.now"), Ui.Style.ACTION,
+				btn -> dev.skinset.client.FolderSync.syncNow()));
+		now.setWidth(half);
+		now.active = syncPath != null;
+		Ui.FlatButton off = column.addChild(Ui.button(Component.translatable("skinset.sync.turn_off"), Ui.Style.ACTION, btn -> {
+			dev.skinset.client.FolderSync.setFolder(null);
+			rebuildWidgets();
+		}));
+		off.setWidth(fullW);
+		off.active = syncPath != null;
+		// As tall as the longest thing it can say at this width, so nothing below it moves.
+		int syncRows = 1;
+		for (dev.skinset.core.LibrarySync.Outcome o : dev.skinset.core.LibrarySync.Outcome.values()) {
+			for (String key : new String[] { o.key(), o.key() + ".sandbox" }) {
+				if (net.minecraft.locale.Language.getInstance().has(key)) {
+					syncRows = Math.max(syncRows, Ui.TextBlock.rows(font, Component.translatable(key, 999, 999), fullW, 4));
+				}
+			}
+		}
+		column.addChild(new Ui.TextBlock(fullW, syncRows, dev.skinset.client.FolderSync::status));
+		column.addChild(new Ui.TextBlock(fullW, Ui.TextBlock.rows(font, Component.translatable("skinset.sync.hint"), fullW, 8),
+				() -> Component.translatable("skinset.sync.hint")));
+		if (dev.skinset.client.FolderSync.SANDBOX) {
+			column.addChild(new Ui.TextBlock(fullW, Ui.TextBlock.rows(font, Component.translatable("skinset.sync.sandbox_hint"), fullW, 8),
+					() -> Component.translatable("skinset.sync.sandbox_hint")));
+		}
+
 		// Servers with SkinSet: the worn look goes to them and other players' looks come back, at once.
 		column.addChild(new Ui.Heading(fullW, Component.translatable("skinset.section.servers")));
 		column.addChild(new Ui.OptionRow(fullW, Component.translatable("skinset.opt.share_looks"),
@@ -272,6 +316,14 @@ public final class SettingsScreen extends OptionsScreen {
 
 	private static Component withSkipped(Component text, int skipped) {
 		return skipped == 0 ? text : text.copy().append(" ").append(Component.translatable("skinset.backup.skipped", skipped));
+	}
+
+	/** A path cut from the front to fit, so the folder's own name stays in sight. */
+	private String shortened(String path, int width) {
+		if (font.width(path) <= width) {
+			return path;
+		}
+		return "…" + font.plainSubstrByWidth(path, Math.max(8, width - font.width("…")), true);
 	}
 
 	private static Component sizeName(int size) {

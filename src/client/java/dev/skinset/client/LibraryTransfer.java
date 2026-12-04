@@ -160,12 +160,16 @@ public final class LibraryTransfer {
 		});
 	}
 
-	/** Called every client tick: writes what could not be saved before, and moves a running restore on. */
+	/**
+	 * Called every client tick (by both loaders): writes what could not be saved before, moves a running restore on, and
+	 * starts a due sync with the sync folder.
+	 */
 	public static void tick(Minecraft mc) {
 		PendingSaves.tick();
 		if (job != null) {
 			job.step();
 		}
+		FolderSync.tick(mc);
 	}
 
 	private static boolean sameLibrary(Preview preview) {
@@ -182,11 +186,11 @@ public final class LibraryTransfer {
 	}
 
 	/** Picture hashes to ids. */
-	private record Hashes(Map<String, String> looks, Map<String, String> capes) {
+	record Hashes(Map<String, String> looks, Map<String, String> capes) {
 	}
 
 	/** What a background thread needs to hash the library. */
-	private record Have(List<PresetStore.Snap> looks, List<CapeStore.LocalCape> capes) {
+	record Have(List<PresetStore.Snap> looks, List<CapeStore.LocalCape> capes) {
 		/** Render thread. */
 		static Have copy() {
 			List<CapeStore.LocalCape> capes = new ArrayList<>();

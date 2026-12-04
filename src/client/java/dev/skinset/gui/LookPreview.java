@@ -51,6 +51,8 @@ final class LookPreview extends AbstractWidget {
 	/** Stand-in entity for Entity Model Features (null without it): carries sneaking, height and age to the packs. */
 	private EmfPreviewEntity emfEntity;
 	private boolean emfTried;
+	/** Where the figure may draw (x0, y0, x1, y1), or null for the stage of the screen it is on. */
+	private int[] clip;
 
 	LookPreview(int width, int height, float yaw, Supplier<Look> look) {
 		super(0, 0, width, height, Component.empty());
@@ -184,7 +186,37 @@ final class LookPreview extends AbstractWidget {
 		Vector3f translation = new Vector3f(0f, PLAYER_HEIGHT / 2f + 0.0625f, 0f);
 		// The box clips what it draws: widen it sideways (same centre, same scale) so spread elytra are not cut off.
 		int side = getWidth() / 2;
+		// The box only bounds the picture's texture, and it is wider than the stage. A pack's own player model (custom
+		// EMF/CEM models, big wings, effects) can fill all of it and spill over the cards: clip it to the panel it stands in.
+		int[] c = clip != null ? clip : stageOf(Minecraft.getInstance().gui.screen());
+		if (c != null) {
+			g.enableScissor(c[0], c[1], c[2], c[3]);
+		}
 		g.entity(s, pixelsPerBlock, translation, rotation, null, getX() - side, getY() - lift, getRight() + side, getBottom() - lift);
+		if (c != null) {
+			g.disableScissor();
+		}
+	}
+
+	/** Clips the figure to this rectangle (x0, y0, x1, y1) instead of the stage of the screen it is on. */
+	LookPreview clipTo(int x0, int y0, int x1, int y1) {
+		clip = new int[]{x0, y0, x1, y1};
+		return this;
+	}
+
+	/**
+	 * The stage panel {@link Chrome#drawFrame} draws on SkinSet's screens, when the figure stands in it; null elsewhere
+	 * (then only the box clips).
+	 */
+	private int[] stageOf(net.minecraft.client.gui.screens.Screen screen) {
+		if (screen == null || !screen.getClass().getPackageName().equals(LookPreview.class.getPackageName())) {
+			return null;
+		}
+		int stage = Chrome.stageWidth(screen);
+		if (getX() < 4 || getRight() > stage - 2) {
+			return null;
+		}
+		return new int[]{4, Chrome.contentTop() + 4, stage - 2, Chrome.footerTop(screen) - 4};
 	}
 
 	/**

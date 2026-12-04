@@ -55,6 +55,20 @@ final class FilePicker {
 	}
 
 	/**
+	 * Asks for a folder. {@code done} gets it, or nothing happens when cancelled or when the window cannot be shown. A folder
+	 * picked here is also one that a sandboxed launcher lets the game reach, for this session.
+	 */
+	static void pickFolder(Consumer<Path> done) {
+		long window = Minecraft.getInstance().getWindow().handle();
+		// A folder window takes no filters; the ones made for show() are only freed again.
+		show("", "*", (callback, id, filters) -> SDLDialog.SDL_ShowOpenFolderDialog(callback, id, window, (CharSequence) null, false), picked -> {
+			if (picked != null && !picked.isEmpty()) {
+				done.accept(picked.get(0));
+			}
+		});
+	}
+
+	/**
 	 * Asks where to save a file, offering {@code defaultName}. {@code done} gets the path, with the extension added when it
 	 * is missing, or null when cancelled. When the window cannot be shown, the path is a new file in the "backups" folder
 	 * next to the skin packs, and that folder is opened.

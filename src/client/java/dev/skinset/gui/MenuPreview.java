@@ -54,6 +54,8 @@ public final class MenuPreview {
 		}
 		buttonY = Math.max(h + 8, Math.min(height - 24, buttonY));
 		p.setY(buttonY - 4 - h);
+		// Its own slot only: a pack's oversized player model must not draw over the main buttons or the button below.
+		p.clipTo(slotX - gap / 2, Math.max(0, p.getY() - 8), slotX + slot + gap / 2, buttonY);
 		Platform.widgets(screen).add(p);
 		// A plain vanilla button, so it matches the menu and follows resource packs.
 		Button open = Button.builder(Component.translatable("skinset.open"), b -> mc.setScreenAndShow(new SkinSetScreen(screen)))

@@ -19,7 +19,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.Optional;
 
-@Mixin(PlayerInfo.class)
+// Late priority: applied after other cape mods' default-priority hooks on getSkin, so the cape chosen in SkinSet is the
+// last word for the local player (a hook that cancels before ours still wins; nothing here can change that).
+@Mixin(value = PlayerInfo.class, priority = 2000)
 public abstract class PlayerInfoMixin {
 	@Shadow
 	public abstract GameProfile getProfile();

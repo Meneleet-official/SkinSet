@@ -106,12 +106,13 @@ public final class SkinSetScreen extends Screen {
 		reportRecovery();
 		dev.skinset.client.AccountSkin.check(false, this::accountSkinFound);
 		syncSeen = AppearanceService.status() == null ? "" : AppearanceService.status().getString();
-		selected = store.byId(store.selectedId());
+		// Opens on the look that is worn, not on the one that was clicked last time (that one is only a preview).
+		selected = store.byId(store.appliedId());
+		if (selected == null) {
+			selected = store.byId(store.selectedId());
+		}
 		if (selected == null && !store.all().isEmpty()) {
-			selected = store.byId(store.appliedId());
-			if (selected == null) {
-				selected = store.all().get(0);
-			}
+			selected = store.all().get(0);
 		}
 	}
 
@@ -851,6 +852,7 @@ public final class SkinSetScreen extends Screen {
 		if (!childOpen) {
 			dev.skinset.client.SyncNotice.suppressWhileScreen(false);
 			textures.releaseAll(); // only when the gallery really closes: a dialog or the editor comes back to these pictures
+			dev.skinset.client.FolderSync.galleryClosed(); // what was added here goes to the sync folder too
 		}
 	}
 

@@ -299,6 +299,17 @@ public final class CapesScreen extends Screen {
 					Component.translatable("skinset.cape.applied_local", CapeChoices.label(ref)));
 			return;
 		}
+		if (SkinPreset.NO_CAPE.equals(ref) && dev.skinset.client.OfflineMode.active()) {
+			// An offline account has no cape at Mojang and its token is refused there: "No cape" only takes the
+			// client-side cape off. Asking Mojang would fail every time and leave an OptiFine cape stuck on.
+			LocalAppearance.setCape(SkinPreset.NO_CAPE);
+			Settings s = Settings.get();
+			s.activeCapeRef = null;
+			s.save();
+			toasts.show(Toast.Kind.OK, Icon.CHECK, Component.translatable("skinset.toast.cape", CapeChoices.label(ref)),
+					Component.translatable("skinset.cape.applied_local", CapeChoices.label(ref)));
+			return;
+		}
 		String token = minecraft.getUser().getAccessToken();
 		String capeId = ref.startsWith("mojang:") ? ref.substring(7) : null;
 		busy = true;
@@ -356,7 +367,8 @@ public final class CapesScreen extends Screen {
 			} else if (s.providerCapes.remove(ref) == null) {
 				continue;
 			}
-			if (ref.equals(s.activeCapeRef)) {
+			if (ref.equals(s.activeCapeRef) || ref.equals(LocalAppearance.capeRef())) {
+				// Also when a look put this cape on: a deleted cape must not stay on the player.
 				s.activeCapeRef = null;
 				LocalAppearance.setCape(null);
 			}

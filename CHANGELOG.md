@@ -3,6 +3,36 @@
 Release notes for GitHub Releases are cut from the section whose heading contains the tag's version number
 (tag `v1.0.0` uses the section headed `## 1.0.0`).
 
+## 1.1.0
+
+### Added
+
+- Sync folder (Settings, Sync folder): pick any folder (cloud-synced, a USB stick, a folder the Modrinth App sandbox is
+  allowed to use) and every game that uses it merges its library with one `skinset-library.zip` there, in the library
+  backup format. It runs shortly after start, when the SkinSet window closes after a change, and on "Sync now". Syncing
+  only adds, so a deleted look comes back from the other games. Fabric and NeoForge.
+
+### Fixed
+
+- Opening the SkinSet window now selects the look that is worn, not the one clicked last time.
+- A cape chosen on the Capes tab no longer comes back after a look brings its own cape: the saved choice is cleared, and
+  the old `activeOptifineCape` setting can no longer turn into the worn cape at the next launch.
+- "No cape" works on an offline account (it only takes the client-side cape off, instead of failing at Mojang).
+- A cape put on by a look no longer stays on the player after that cape is deleted.
+- An account cape worn from the wheel is shown even if no cape screen was opened first.
+- The cape hook now has a late priority, so the cape chosen in SkinSet is the last word for the local player over other
+  mods' default-priority hooks on `PlayerInfo.getSkin`.
+- The mannequin is clipped to its stage panel (and to its own slot on the title and pause screens): a resource pack's
+  oversized player model can no longer draw over the card grid, the buttons or the background.
+
+### Known issues
+
+- Entity Texture Features can draw its own OptiFine cape layer over the player (its skin editor has a cape setting).
+  SkinSet cannot override that layer; set the cape to "Vanilla" in ETF.
+- With some resource packs the mannequin may still show oversized or misplaced parts inside its stage. This was not
+  reproduced with FA+Player on Entity Model Features 3.3.12 and Entity Texture Features 7.2.6.
+- Not verified on live servers, with a real licensed account, or in the Modrinth App sandbox.
+
 ## 1.0.1
 
 ### Fixed

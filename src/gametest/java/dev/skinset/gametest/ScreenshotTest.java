@@ -2811,6 +2811,7 @@ public class ScreenshotTest implements FabricClientGameTest {
 			case "menu" -> cardMenus(context);
 			case "cards" -> cards(context);
 			case "backup" -> backup(context);
+			case "pack" -> packStage(context);
 			default -> throw new AssertionError("Unknown SKINSET_GAMETEST_ONLY: " + part);
 		}
 	}
@@ -2971,6 +2972,75 @@ public class ScreenshotTest implements FabricClientGameTest {
 		if (!ok) {
 			throw new AssertionError(what);
 		}
+	}
+
+	/**
+	 * The mannequin with Fresh Animations' player extension (devpacks/FA+Player.zip), wearing a cape: at rest, turned,
+	 * jumping and crouching on the title screen, then inside a world; with both Fresh Animations packs, with the player
+	 * extension alone and with no packs. Does nothing when the pack file is absent.
+	 */
+	private static void packStage(ClientGameTestContext context) {
+		boolean present = context.computeOnClient(mc -> mc.getResourcePackRepository().getSelectedIds().contains("file/FA+Player.zip"));
+		if (!present) {
+			System.out.println("SKINSET-TEST pack part skipped: devpacks/FA+Player.zip is absent");
+			return;
+		}
+		context.getInput().resizeWindow(1920, 1080);
+		context.waitTicks(10);
+		context.runOnClient(mc -> dev.skinset.client.LocalAppearance.setCape("local:" + dev.skinset.core.CapeStore.get().all().get(0).id));
+		// Both packs, then the player extension on its own (without the Fresh Animations base), then no packs.
+		for (String packs : new String[] { "both", "solo", "off" }) {
+			context.setScreen(() -> new SkinSetScreen(new TitleScreen()));
+			context.waitTicks(80);
+			context.takeScreenshot("only_pack_" + packs + "_title");
+			// Played with: turned round by dragging, the mouse swept over the stage, jumps and a crouch.
+			for (int t = 0; t < 20; t++) {
+				previewField(context, "yaw", -35f + 90f * (t + 1));
+				context.getInput().setCursorPos(100 + t * 40, 300 + (t % 5) * 60);
+				context.waitTicks(1);
+				if (t == 10) {
+					context.takeScreenshot("only_pack_" + packs + "_spin");
+				}
+			}
+			context.waitTicks(10);
+			context.takeScreenshot("only_pack_" + packs + "_spun");
+			for (int j = 0; j < 3; j++) {
+				previewField(context, "jumpStart", System.currentTimeMillis());
+				context.waitTicks(4);
+				context.takeScreenshot("only_pack_" + packs + "_jump" + j);
+				context.waitTicks(8);
+			}
+			previewField(context, "crouching", true);
+			context.waitTicks(10);
+			context.takeScreenshot("only_pack_" + packs + "_crouch");
+			previewField(context, "crouching", false);
+			context.waitTicks(40);
+			context.takeScreenshot("only_pack_" + packs + "_after");
+			try (TestSingleplayerContext world = context.worldBuilder().create()) {
+				context.waitTicks(40);
+				context.setScreen(() -> new PauseScreen(true));
+				context.waitTicks(40);
+				context.takeScreenshot("only_pack_" + packs + "_pause");
+				context.setScreen(() -> new SkinSetScreen(new PauseScreen(true)));
+				context.waitTicks(80);
+				context.takeScreenshot("only_pack_" + packs + "_world");
+				context.setScreen(() -> null);
+				context.waitTicks(10);
+			}
+			if (!packs.equals("off")) {
+				context.runOnClient(mc -> {
+					var repo = mc.getResourcePackRepository();
+					repo.removePack(packs.equals("both") ? "file/FreshAnimations.zip" : "file/FA+Player.zip");
+					mc.options.updateResourcePacks(repo);
+				});
+				context.waitTicks(100);
+			}
+		}
+		context.runOnClient(mc -> dev.skinset.client.LocalAppearance.setCape(null));
+		context.getInput().resizeWindow(854, 480);
+		context.waitTicks(10);
+		context.setScreen(TitleScreen::new);
+		context.waitTicks(5);
 	}
 
 	private static void shot(ClientGameTestContext context, String name, Supplier<Screen> screen) {

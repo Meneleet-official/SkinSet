@@ -90,6 +90,12 @@ public final class AppearanceService {
 			store.markWorn(p); // putting the worn look on again (an edit of it was saved) is not a new wear
 		}
 		LocalAppearance.show(p);
+		if (p.cape != null && Settings.get().activeCapeRef != null) {
+			// The look brings its own cape and replaces the one chosen on the cape tab: that choice must not come back
+			// at the next launch (an OptiFine cape would otherwise override the look's cape again after a restart).
+			Settings.get().activeCapeRef = null;
+			Settings.get().save();
+		}
 		applyLayers(p);
 		if (OfflineMode.active()) {
 			// Nothing to change at Mojang for an offline account: the look stays on this client, and is put back at launch.
